@@ -4,7 +4,7 @@
 #   export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk LLVM_CONFIG=/path/to/llvm-config
 #   make            -> build/PeerShare.elf
 #
-# Same toolchain rules as ProsperoMgr: prospero-clang++ from the SDK, -std=c++20.
+# prospero-clang++ from the PS5 payload SDK, -std=c++20.
 
 ifndef PS5_PAYLOAD_SDK
 $(error PS5_PAYLOAD_SDK is undefined — point it at the ps5-payload-sdk checkout)
@@ -27,18 +27,19 @@ OBJ     := $(OBJ_CPP) $(OBJ_C) $(OBJ_MONO)
 # Internet rendezvous baked into the build, so consoles on other networks find each other without
 # anyone typing an address. make TRACKER_URL= builds a LAN-only PeerShare.
 TRACKER_URL ?= http://44.222.239.48:7173
-# Public keys (hex, comma-separated) of the moderators whose signed catalogs this console trusts.
-# Set: only approved title contents are listed and accepted. make MODERATOR_KEYS= : the allowlist alone decides.
-# Changing it needs a rebuild of peer_transfer.o (make clean).
-# CATALOG_URL: where the signed lists are published, catalog/signed/<public key>.json in the repo.
+# The catalog: catalog/titles.json in the repository, signed by the "catalog" GitHub Actions workflow
+# whenever it changes on main. CATALOG_KEY is that workflow's public key (its private key is the
+# repository secret CATALOG_SIGNING_KEY); consoles accept only lists it signed. CATALOG_URL is where
+# the signed list is fetched from (<url><key>.json). Without CATALOG_KEY nothing is shared.
+# Changing either needs a rebuild of peer_transfer.o (make clean).
+CATALOG_KEY ?= efca90498810f64f525652984c7a1421075bc1d6c90c9de65c6a422113e34102
 CATALOG_URL ?= https://raw.githubusercontent.com/maeldz/PeerShare/main/catalog/signed/
-MODERATOR_KEYS ?= 0b31a7f0ed44c56f59343b283735d1fb87b43955e424b27ac53eaa7828d72e56
 
 CXXFLAGS_PS5 := -std=c++20 -O2 -Wall -Wframe-larger-than=16384 -I$(INC_DIR) \
                 -I$(PS5_PAYLOAD_SDK)/target/include \
                 -I$(PS5_PAYLOAD_SDK)/target/user/homebrew/include \
                 -DPROSPEROMGR_PS5 $(if $(TRACKER_URL),-DPEER_TRACKER_URL='"$(TRACKER_URL)"') \
-                $(if $(MODERATOR_KEYS),-DPEER_MODERATOR_KEYS='"$(MODERATOR_KEYS)"') \
+                $(if $(CATALOG_KEY),-DPEER_CATALOG_KEY='"$(CATALOG_KEY)"') \
                 $(if $(CATALOG_URL),-DPEER_CATALOG_URL='"$(CATALOG_URL)"')
 CFLAGS_PS5 := -std=c11 -O2 -Wall -I$(INC_DIR) -DPROSPEROMGR_PS5 \
               -I$(PS5_PAYLOAD_SDK)/target/include \

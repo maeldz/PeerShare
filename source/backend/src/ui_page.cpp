@@ -29,7 +29,7 @@ details{margin-top:24px}summary{cursor:pointer;color:#bbb}
 </head>
 <body>
 <h1>PeerShare</h1>
-<p class="muted">Baixa jogos e homebrews de outros PS5 na mesma rede. Só aparecem títulos que estão na lista (allowlist) dos dois consoles e que este console ainda não tem.</p>
+<p class="muted">Baixa jogos e homebrews de outros PS5 na mesma rede. Só aparecem títulos do catálogo que este console ainda não tem.</p>
 <p class="warn">Experimental. A transferência não é criptografada: use apenas em rede local confiável.</p>
 <div id="err" class="err" role="alert"></div>
 
@@ -50,7 +50,7 @@ details{margin-top:24px}summary{cursor:pointer;color:#bbb}
 <button id="pauseBtn" disabled>Pausar</button><button id="resumeBtn" disabled>Retomar</button>
 
 <h2>Compartilhados por este PS5</h2>
-<p class="muted">Títulos que o ShadowMount+ reconhece neste console e que estão em /data/PeerShare/allowlist.txt. Os outros PS5 com PeerShare veem esta lista.</p>
+<p class="muted">Títulos que o ShadowMount+ reconhece neste console e que estão no catálogo. Os outros PS5 com PeerShare veem esta lista.</p>
 <button id="mineBtn">Atualizar</button>
 <div id="mine"></div>
 
@@ -136,13 +136,12 @@ details{margin-top:24px}summary{cursor:pointer;color:#bbb}
     var notes = [];
     if (!(r.peers || []).length) notes.push('Nenhum PS5 com PeerShare encontrado (' + r.scanned + ' endereço(s) respondendo).');
     if (r.hidden_installed) notes.push(r.hidden_installed + ' ocultado(s): este PS5 já tem.');
-    if (r.hidden_unlisted) notes.push(r.hidden_unlisted + ' ocultado(s): fora da allowlist deste PS5.');
-    if (r.allowlist_error) notes.push(r.allowlist_error);
+    if (r.hidden_unlisted) notes.push(r.hidden_unlisted + ' ocultado(s): fora do catálogo.');
     show('findState', notes.join(' '));
   }
   function renderMine(r) {
     var box = $('mine'); box.textContent = '';
-    if (!(r.titles || []).length) box.appendChild(el('p', 'Nenhum título compartilhado. Adicione IDs (ex.: PPSA00003) a /data/PeerShare/allowlist.txt.', 'muted'));
+    if (!(r.titles || []).length) box.appendChild(el('p', 'Nenhum título deste console está no catálogo.', 'muted'));
     (r.titles || []).forEach(function (t) { box.appendChild(el('p', describe(t), 'muted')); });
   }
   function render(s) {

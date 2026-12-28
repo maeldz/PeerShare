@@ -1,4 +1,4 @@
-// Language button, as in ProsperoMgr's header: the current language's flag; Cross opens the list
+// Language button: the current language's flag; Cross opens the list
 // (flag, native name, a check on the current one) in a layer over the page. O closes it.
 import {useState} from 'react';
 import {AnimatePresence, FocusScope, Image, Path, Svg, Text, View, motion, useFocus} from '@ps5-react/core';

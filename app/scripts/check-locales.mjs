@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Checks every locale's keys and {placeholders} against en-US.json (the canonical set), as
-// ProsperoMgr's frontend does. Exits non-zero on any mismatch.
+// Checks every locale's keys and {placeholders} against en-US.json (the canonical set).
+// Exits non-zero on any mismatch.
 import {readFileSync, readdirSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';

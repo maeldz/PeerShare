@@ -1,5 +1,5 @@
-// C++20, moderation.cpp — Ed25519-signed moderator catalogs, merged per key with anti-rollback.
-#include "moderation.hpp"
+// C++20, signed_catalog.cpp — Ed25519-signed catalogs, one per trusted key, with anti-rollback.
+#include "signed_catalog.hpp"
 #include "json_value.hpp"
 #include "json_writer.hpp"
 #include "title_id.hpp"
@@ -18,7 +18,7 @@ namespace prospero {
 namespace {
 constexpr size_t kEnvelopeLimit = 2u << 20, kMaxApprovals = 20000;
 struct Held { uint64_t seq = 0; std::string payload, key, sig; std::vector<Approval> approvals; };
-std::mutex mod_mu;
+std::mutex catalog_mu;
 std::set<std::string> trusted;
 std::map<std::string, Held> held; // key -> newest list
 std::string save_dir;
@@ -47,7 +47,7 @@ bool Verify(const std::string &text, Held *out, std::string *error) {
     out->payload = env.GetString("payload"); out->key = env.GetString("key"); out->sig = env.GetString("sig");
     if (!IsHex(out->key, 64) || !IsHex(out->sig, 128) || out->payload.empty()) return fail("Catalog envelope is malformed");
     {
-        std::lock_guard<std::mutex> lock(mod_mu);
+        std::lock_guard<std::mutex> lock(catalog_mu);
         if (!trusted.count(out->key)) return fail("Catalog is signed by a key this console does not trust");
     }
     uint8_t key[32], sig[64];
@@ -59,14 +59,13 @@ bool Verify(const std::string &text, Held *out, std::string *error) {
     auto seq = p.GetNumber("seq", -1);
     if (!(seq >= 1 && seq <= 9007199254740992.0 && std::floor(seq) == seq)) return fail("Catalog has no valid seq");
     out->seq = static_cast<uint64_t>(seq);
-    auto moderator = p.GetString("moderator").substr(0, 64);
     const auto &titles = p.Get("titles");
     if (!titles.IsArray() || titles.items().size() > kMaxApprovals) return fail("Catalog has no valid title list");
     out->approvals.clear();
     for (const auto &t : titles.items()) {
         Approval a;
         a.title = t.GetString("title"); a.version = t.GetString("version"); a.content = t.GetString("content");
-        a.name = t.GetString("name").substr(0, 255); a.moderator = moderator;
+        a.name = t.GetString("name").substr(0, 255);
         auto size = t.GetNumber("size", -1);
         if (!ValidTitleId(a.title) || !IsHex(a.content, 64) || !CleanVersionText(a.version) ||
             !(size > 0 && size <= 1125899906842624.0 && std::floor(size) == size))
@@ -78,7 +77,7 @@ bool Verify(const std::string &text, Held *out, std::string *error) {
 }
 void Save(const Held &h) {
     std::string dir;
-    { std::lock_guard<std::mutex> lock(mod_mu); dir = save_dir; }
+    { std::lock_guard<std::mutex> lock(catalog_mu); dir = save_dir; }
     if (dir.empty()) return;
     mkdir(dir.c_str(), 0700);
     auto body = Envelope(h), path = dir + "/" + h.key + ".json", tmp = path + ".tmp";
@@ -90,7 +89,7 @@ void Save(const Held &h) {
 }
 } // namespace
 
-std::vector<std::string> ModerationParseKeys(const std::string &list) {
+std::vector<std::string> SignedCatalogParseKeys(const std::string &list) {
     std::vector<std::string> keys; size_t start = 0;
     while (start <= list.size()) {
         auto end = list.find(',', start); if (end == std::string::npos) end = list.size();
@@ -102,19 +101,19 @@ std::vector<std::string> ModerationParseKeys(const std::string &list) {
     }
     return keys;
 }
-void ModerationSetKeys(const std::vector<std::string> &keys) {
-    std::lock_guard<std::mutex> lock(mod_mu);
+void SignedCatalogSetKeys(const std::vector<std::string> &keys) {
+    std::lock_guard<std::mutex> lock(catalog_mu);
     trusted.clear();
     for (const auto &k : keys) if (IsHex(k, 64)) trusted.insert(k);
     std::erase_if(held, [](const auto &h) { return !trusted.count(h.first); });
 }
-bool ModerationEnabled() { std::lock_guard<std::mutex> lock(mod_mu); return !trusted.empty(); }
-size_t ModerationKeyCount() { std::lock_guard<std::mutex> lock(mod_mu); return trusted.size(); }
-std::vector<std::string> ModerationKeys() { std::lock_guard<std::mutex> lock(mod_mu); return {trusted.begin(), trusted.end()}; }
-void ModerationReset() { std::lock_guard<std::mutex> lock(mod_mu); held.clear(); }
+bool SignedCatalogEnabled() { std::lock_guard<std::mutex> lock(catalog_mu); return !trusted.empty(); }
+size_t SignedCatalogKeyCount() { std::lock_guard<std::mutex> lock(catalog_mu); return trusted.size(); }
+std::vector<std::string> SignedCatalogKeys() { std::lock_guard<std::mutex> lock(catalog_mu); return {trusted.begin(), trusted.end()}; }
+void SignedCatalogReset() { std::lock_guard<std::mutex> lock(catalog_mu); held.clear(); }
 
-void ModerationInit(const std::string &dir) {
-    { std::lock_guard<std::mutex> lock(mod_mu); save_dir = dir; held.clear(); }
+void SignedCatalogInit(const std::string &dir) {
+    { std::lock_guard<std::mutex> lock(catalog_mu); save_dir = dir; held.clear(); }
     if (dir.empty()) return;
     DIR *d = opendir(dir.c_str()); if (!d) return;
     std::vector<std::string> files;
@@ -127,15 +126,15 @@ void ModerationInit(const std::string &dir) {
         close(fd);
         Held h; std::string error;
         if (!Verify(body, &h, &error) || n != h.key + ".json") continue;
-        std::lock_guard<std::mutex> lock(mod_mu);
+        std::lock_guard<std::mutex> lock(catalog_mu);
         auto &slot = held[h.key]; if (h.seq > slot.seq) slot = std::move(h);
     }
 }
-bool ModerationAccept(const std::string &envelope, std::string *error) {
+bool SignedCatalogAccept(const std::string &envelope, std::string *error) {
     Held h;
     if (!Verify(envelope, &h, error)) return false;
     {
-        std::lock_guard<std::mutex> lock(mod_mu);
+        std::lock_guard<std::mutex> lock(catalog_mu);
         auto it = held.find(h.key);
         if (it != held.end()) {
             if (h.seq == it->second.seq && h.payload == it->second.payload) return true;
@@ -146,20 +145,20 @@ bool ModerationAccept(const std::string &envelope, std::string *error) {
     Save(h);
     return true;
 }
-std::string ModerationJson() {
-    std::lock_guard<std::mutex> lock(mod_mu);
+std::string SignedCatalogJson() {
+    std::lock_guard<std::mutex> lock(catalog_mu);
     std::vector<std::string> items;
     for (const auto &[key, h] : held) items.push_back(Envelope(h));
     return JsonWriter().Raw("catalogs", JsonWriter::Array(items)).Done();
 }
-std::map<std::string, uint64_t> ModerationSeqs() {
-    std::lock_guard<std::mutex> lock(mod_mu);
+std::map<std::string, uint64_t> SignedCatalogSeqs() {
+    std::lock_guard<std::mutex> lock(catalog_mu);
     std::map<std::string, uint64_t> out;
     for (const auto &[key, h] : held) out[key] = h.seq;
     return out;
 }
-std::vector<Approval> ModerationApprovals() {
-    std::lock_guard<std::mutex> lock(mod_mu);
+std::vector<Approval> SignedCatalogApprovals() {
+    std::lock_guard<std::mutex> lock(catalog_mu);
     std::vector<Approval> out;
     for (const auto &[key, h] : held) out.insert(out.end(), h.approvals.begin(), h.approvals.end());
     return out;

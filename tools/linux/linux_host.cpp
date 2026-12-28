@@ -7,7 +7,7 @@
 #include "log.hpp"
 #include "peer_routes.hpp"
 #include "peer_transfer.hpp"
-#include "moderation.hpp"
+#include "signed_catalog.hpp"
 #include "ui_page.hpp"
 #include "json_writer.hpp"
 #include <arpa/inet.h>
@@ -222,7 +222,7 @@ void HttpServer::Stop() {
 
 } // namespace prospero
 
-// PEERSHARE_ROOT (default /data/PeerShare) holds allowlist.txt and transfer state; PEERSHARE_LIBRARY
+// PEERSHARE_ROOT (default /data/PeerShare) holds the cached catalog and transfer state; PEERSHARE_LIBRARY
 // (default /data/homebrew) is the shared and receiving library, as on the console.
 // PEERSHARE_TRACKER=1 also runs the tracker; PEERSHARE_PUBLIC_HOST is then this machine's public IPv4,
 // listed as a peer. PEERSHARE_TRACKER_URL announces this peer to a tracker elsewhere every 2 minutes.
@@ -235,8 +235,8 @@ int main() {
     Config cfg;
     cfg.root_dir = root && *root ? root : "/data/PeerShare";
     PeerSetShadowMountUrl(""); // no ShadowMount+ here: titles come from the library scan
-    // Moderator public keys, comma-separated, as baked into the console build (MODERATOR_KEYS).
-    if (const char *keys = std::getenv("PEERSHARE_MODERATOR_KEYS")) ModerationSetKeys(ModerationParseKeys(keys));
+    // The catalog's signing key, as baked into the console build (CATALOG_KEY).
+    if (const char *keys = std::getenv("PEERSHARE_CATALOG_KEY")) SignedCatalogSetKeys(SignedCatalogParseKeys(keys));
     PeerInit(cfg.root_dir, library && *library ? library : "/data/homebrew");
     HttpServer server(Config::kHttpPort);
     RegisterPeerRoutes(&server, cfg); // calls PeerInit(cfg.root_dir) again with the default library
@@ -256,7 +256,7 @@ int main() {
     const char *tracker_url = std::getenv("PEERSHARE_TRACKER_URL");
     tracker_enabled = tracker && std::string(tracker) == "1";
     if (tracker_url && *tracker_url) PeerSetTrackerUrl(tracker_url);
-    // Where the signed moderator lists are published, as CATALOG_URL in the console build.
+    // Where the signed catalog is published, as CATALOG_URL in the console build.
     if (const char *catalog = std::getenv("PEERSHARE_CATALOG_URL")) PeerSetCatalogUrl(catalog);
     std::thread([public_host] {
         for (;;) {
@@ -266,7 +266,7 @@ int main() {
                 DlResponse r;
                 DlRequest("POST", url + "/api/tracker/announce", {}, "{}", "application/json", &r);
             }
-            PeerSyncModeration(); // serves what moderators approved since the last round
+            PeerSyncCatalog(); // picks up catalog changes merged since the last round
             std::this_thread::sleep_for(std::chrono::minutes(2));
         }
     }).detach();

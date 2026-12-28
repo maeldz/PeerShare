@@ -1,0 +1,53 @@
+# Signs the catalog when a change to it reaches main, so a merged pull request is all it takes for
+# consoles to pick it up. Pull requests are only checked: they never see the signing key.
+name: catalog
+
+on:
+  push:
+    branches: [main]
+    paths: [catalog/titles.json, tools/catalog/**, .github/workflows/catalog.yml]
+  pull_request:
+    paths: [catalog/titles.json, tools/catalog/**, .github/workflows/catalog.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python3 tools/catalog/peershare_catalog.py check
+
+  sign:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install "cryptography==50.0.2"
+      - name: Sign catalog/titles.json
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: python3 tools/catalog/peershare_catalog.py sign
+      - name: Commit the signed catalog
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog/signed
+          git diff --cached --quiet && exit 0
+          git commit -m "catalog: sign $(python3 -c 'import json;print(len(json.load(open("catalog/titles.json"))["titles"]))') title(s)"
+          git push

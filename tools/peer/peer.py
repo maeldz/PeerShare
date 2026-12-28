@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python 3.11+, peer.py — Mac/PC companion for Prospero LAN transfer protocol v1."""
+"""Python 3.11+, peer.py — Mac/PC companion for the PeerShare LAN transfer protocol v1."""
 import argparse
 import hashlib
 import ipaddress

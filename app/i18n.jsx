@@ -1,4 +1,4 @@
-// Interface language, the same scheme as ProsperoMgr's frontend: one JSON dictionary per locale
+// Interface language: one JSON dictionary per locale
 // (en-US is the canonical key set and the fallback), t(key, vars) with {name} interpolation and an
 // ICU-like plural subset, a flag button that opens the list of languages, and the choice saved.
 // The runtime has no Intl, so plurals use "one" for exactly 1 and "other" otherwise, which fits

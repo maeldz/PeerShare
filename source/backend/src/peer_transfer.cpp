@@ -5,7 +5,7 @@
 #include "json_value.hpp"
 #include "json_writer.hpp"
 #include "log.hpp"
-#include "moderation.hpp"
+#include "signed_catalog.hpp"
 #include "title_id.hpp"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -40,7 +40,7 @@
 
 namespace prospero {
 namespace {
-constexpr size_t kChunk = 4 * 1024 * 1024, kMaxEntries = 20000, kManifestLimit = 8 * 1024 * 1024, kAllowlistLimit = 256 * 1024,
+constexpr size_t kChunk = 4 * 1024 * 1024, kMaxEntries = 20000, kManifestLimit = 8 * 1024 * 1024,
                  kParamLimit = 1024 * 1024, kCatalogLimit = 1024 * 1024, kHashCacheLimit = 4 * 1024 * 1024;
 constexpr uint64_t kMaxSize = 1ULL << 50;
 constexpr int kPeerPort = 7173;
@@ -84,7 +84,6 @@ struct Share {
     std::vector<Entry> entries;
     uint64_t total=0, hashed=0, expected=0;
     int64_t mtime=0;
-    std::set<std::string> allowed;
     std::vector<std::string> titles;
     size_t included=0, skipped=0;
     std::atomic<bool> stop{false};
@@ -93,7 +92,6 @@ struct Share {
 struct Receive {
     std::string state="connecting", error, host, code, title, folder, destination, current;
     int port=kPeerPort;
-    std::set<std::string> allowed;
     uint64_t total=0, done=0;
     // Bytes of the chunk now arriving, not yet in `done`: progress moves as they come, not 4 MiB at a time.
     std::atomic<uint64_t> inflight{0};
@@ -132,7 +130,7 @@ size_t PeersOf(const std::string &title) {
 bool interrupted=false; // the saved download was still running when this payload last stopped
 std::map<std::string,std::shared_ptr<Share>> catalog;
 std::map<std::string,CachedHash> hash_cache;
-std::string state_dir, state_path, allowlist_path, library_dir, apps_dir, hash_cache_path;
+std::string state_dir, state_path, library_dir, apps_dir, hash_cache_path;
 std::string shadowmount_url="http://127.0.0.1:10101";
 // Rendezvous for peers on other networks: they announce there, and discovery asks it. Empty: LAN only.
 #ifdef PEER_TRACKER_URL
@@ -140,7 +138,7 @@ std::string tracker_url=PEER_TRACKER_URL;
 #else
 std::string tracker_url;
 #endif
-// Where the signed moderator lists are published: <url><public key>.json, one per trusted key.
+// Where the signed catalog is published: <url><public key>.json, one per trusted key.
 #ifdef PEER_CATALOG_URL
 std::string catalog_url=PEER_CATALOG_URL;
 #else
@@ -295,36 +293,15 @@ void LoadHashCache() {
         try { hash_cache[line.substr(c+1)]={std::stoull(line.substr(a+1,b-a-1)),std::stoll(line.substr(b+1,c-b-1)),line.substr(0,a)}; } catch(...) {}
     }
 }
-std::string AllowlistPath() { std::lock_guard<std::mutex> lock(mu); return allowlist_path; }
 std::string LibraryDir() { std::lock_guard<std::mutex> lock(mu); return library_dir; }
-// allowlist.txt: one title ID per line (e.g. PPSA00003), optional label after whitespace, '#' starts a
-// comment. Lowercase letters are accepted. A missing file is an empty list.
-std::set<std::string> LoadAllowlist() {
-    std::set<std::string> ids; auto path=AllowlistPath();
-    int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW);
-    if(fd<0) { Require(errno==ENOENT,"Could not read allowlist.txt"); return ids; }
-    Fd file(fd); auto body=ReadSmall(file.value,kAllowlistLimit);
-    size_t start=0; unsigned number=0;
-    while(start<body.size()) {
-        size_t end=body.find('\n',start); if(end==std::string::npos) end=body.size();
-        auto line=body.substr(start,end-start); start=end+1; number++;
-        size_t first=line.find_first_not_of(" \t\r");
-        if(first==std::string::npos||line[first]=='#') continue;
-        size_t last=line.find_first_of(" \t\r",first);
-        auto id=line.substr(first,last==std::string::npos?std::string::npos:last-first);
-        std::transform(id.begin(),id.end(),id.begin(),[](unsigned char c){return c>='a'&&c<='z'?c-32:c;});
-        if(!ValidTitleId(id)) throw std::runtime_error("allowlist.txt line "+std::to_string(number)+" is not a title ID (4 letters and 5 digits, e.g. PPSA00003)");
-        ids.insert(id);
-    }
-    return ids;
-}
-// Whether the local allowlist lets a title through. With moderation on, a missing or empty allowlist
-// filters nothing: the signed catalogs decide, and allowlist.txt only narrows them down.
-bool Permitted(const std::set<std::string> &allowed,const std::string &id) {
-    return allowed.count(id)||(allowed.empty()&&ModerationEnabled());
+// Whether the signed catalog lists a title under this ID (any version). Without a catalog key in
+// the build there is no catalog, and nothing is shared.
+bool Listed(const std::string &id) {
+    auto approvals=SignedCatalogApprovals();
+    return std::any_of(approvals.begin(),approvals.end(),[&](const Approval &a){return a.title==id;});
 }
 // A title's content whatever its top-level name: every file and folder under its root (paths relative
-// to the root, sizes, SHA-256), sorted, after the root's file type. Moderators approve this value.
+// to the root, sizes, SHA-256), sorted, after the root's file type. Catalog entries pin this value.
 struct TitleContent { std::string title, content; uint64_t size=0; };
 std::vector<TitleContent> TitleContents(const std::vector<Entry> &entries) {
     std::map<std::string,size_t> at; for(size_t i=0;i<entries.size();i++) at[entries[i].path]=i;
@@ -350,17 +327,16 @@ std::vector<TitleContent> TitleContents(const std::vector<Entry> &entries) {
     }
     return out;
 }
-// With moderation on, every title in a transfer must match a moderator's approval exactly: same ID,
+// Every title in a transfer must match a catalog entry exactly: same ID,
 // same content, same size. Checked before anything is written.
 void RequireApproved(const std::vector<Entry> &entries) {
-    if(!ModerationEnabled()) return;
-    auto approvals=ModerationApprovals();
+    auto approvals=SignedCatalogApprovals();
     for(const auto &t:TitleContents(entries)) {
         bool ok=std::any_of(approvals.begin(),approvals.end(),[&](const Approval &a){return a.title==t.title&&a.content==t.content&&a.size==t.size;});
-        if(!ok) throw std::runtime_error("Transfer refused: these files of "+t.title+" are not approved by a moderator");
+        if(!ok) throw std::runtime_error("Transfer refused: these files of "+t.title+" are not in the catalog");
     }
 }
-// The approval a catalog title of this size falls under, when moderation is on.
+// The catalog entry a title of this size falls under.
 const Approval *ApprovalFor(const std::vector<Approval> &approvals,const std::string &title,uint64_t size) {
     for(const auto &a:approvals) if(a.title==title&&a.size==size) return &a;
     return nullptr;
@@ -483,7 +459,7 @@ void Walk(const std::shared_ptr<Share> &s,int parent,const std::string &name,con
             if(known!=s->known.end()) id=known->second; else if(auto found=FolderTitle(fd.value)) id=found->id;
             if(id) {
                 std::lock_guard<std::mutex> lock(mu);
-                if(!Permitted(s->allowed,*id)) { s->skipped++; return; }
+                if(!Listed(*id)) { s->skipped++; return; }
                 s->included++; s->titles.push_back(*id); entry.title=*id;
             }
         }
@@ -502,7 +478,7 @@ void Walk(const std::shared_ptr<Share> &s,int parent,const std::string &name,con
             else if(ExfatName(name)) id=ExfatTitle(fd.value).id;
             else if(PkgName(name)) id=PkgTitle(fd.value).id;
             std::lock_guard<std::mutex> lock(mu);
-            if(id.empty()||!Permitted(s->allowed,id)) { s->skipped++; return; }
+            if(id.empty()||!Listed(id)) { s->skipped++; return; }
             s->included++; s->titles.push_back(id); entry.title=id;
         }
         { std::lock_guard<std::mutex> lock(mu); s->current=relative; }
@@ -535,7 +511,7 @@ void *PrepareShare(void *arg) {
         s->alias=job->alias.empty()?s->root_name:job->alias;
         if(!job->title.empty()) { std::lock_guard<std::mutex> lock(mu); s->included=1; s->titles={job->title}; }
         Fd base(OpenDir(s->base)); Walk(s,base.value,s->root_name,s->alias,job->path,0,job->title);
-        Require(s->included>0,"No title in the selection is on the allowlist");
+        Require(s->included>0,"No title in the selection is in the catalog");
         auto manifest=Manifest(*s);
         std::lock_guard<std::mutex> lock(mu); s->manifest=std::move(manifest); s->state=s->stop?"stopped":"ready";
     } catch(const std::exception &e) { std::lock_guard<std::mutex> lock(mu); s->state=s->stop?"stopped":"failed"; s->error=s->stop?"":e.what(); }
@@ -631,11 +607,10 @@ std::vector<Entry> ParseManifest(const std::string &body,std::string *id,uint64_
 // mounting: ShadowMount+ reads their ID when it mounts them.
 enum Proof { kNoProof=0, kExfat, kPkg, kParamJson, kParamSfo };
 // Every file belongs to a title; a title starts at a game image, a package or at a folder carrying
-// sce_sys/param.json (else param.sfo), and everything inside it carries the same ID. Titles off this
-// console's allowlist refuse the whole transfer before anything is written.
-std::vector<Proof> CheckTitles(const std::vector<Entry> &entries,const std::set<std::string> &allowed) {
+// sce_sys/param.json (else param.sfo), and everything inside it carries the same ID.
+std::vector<Proof> CheckTitles(const std::vector<Entry> &entries) {
     std::map<std::string,size_t> at; for(size_t i=0;i<entries.size();i++) at[entries[i].path]=i;
-    std::vector<Proof> proof(entries.size(),kNoProof); std::set<std::string> refused; size_t titles=0;
+    std::vector<Proof> proof(entries.size(),kNoProof); size_t titles=0;
     for(size_t i=0;i<entries.size();i++) {
         const auto &e=entries[i]; std::string parent_title;
         auto slash=e.path.rfind('/');
@@ -643,7 +618,6 @@ std::vector<Proof> CheckTitles(const std::vector<Entry> &entries,const std::set<
         if(!parent_title.empty()) { Require(e.title==parent_title,"Manifest mixes titles inside one title"); continue; }
         if(e.title.empty()) { Require(e.dir,"Manifest has a file that belongs to no title"); continue; }
         Require(ValidTitleId(e.title),"Invalid title ID in manifest"); titles++;
-        if(!Permitted(allowed,e.title)) refused.insert(e.title);
         if(!e.dir) {
             auto leaf=Leaf(e.path); Require(GameImageName(leaf)||PkgName(leaf),"A title file must be a game image or a package");
             proof[i]=ExfatName(leaf)?kExfat:PkgName(leaf)?kPkg:kNoProof; continue;
@@ -654,10 +628,6 @@ std::vector<Proof> CheckTitles(const std::vector<Entry> &entries,const std::set<
         proof[param->second]=kind;
     }
     Require(titles>0,"Manifest holds no title");
-    if(!refused.empty()) {
-        std::string list; for(const auto &id:refused) list+=(list.empty()?"":", ")+id;
-        throw std::runtime_error("Transfer refused: "+std::to_string(refused.size())+" title(s) are not on this console's allowlist ("+list+")");
-    }
     return proof;
 }
 // The received bytes must carry the ID the manifest claims, as ShadowMount+ will read it.
@@ -780,7 +750,7 @@ void AdoptStaging(int parent,const std::string &folder,const std::string &dirnam
 void ReceiveFiles(const std::shared_ptr<Receive> &r) {
     auto manifest=Fetch(r,ManifestUrl(*r),kManifestLimit,true);
     std::string id; uint64_t total; auto entries=ParseManifest(manifest,&id,&total);
-    auto proof=CheckTitles(entries,r->allowed);
+    auto proof=CheckTitles(entries);
     RequireApproved(entries);
     if(!r->title.empty()) {
         for(const auto &e:entries) Require(e.title.empty()||e.title==r->title,"The sender offered a different title than the one requested");
@@ -930,7 +900,6 @@ void *RunReceive(void *arg) {
 }
 bool StartReceive(const std::shared_ptr<Receive> &r,std::string *error) {
     try {
-        r->allowed=LoadAllowlist(); Require(!r->allowed.empty()||ModerationEnabled(),"Allowlist is empty: add title IDs to allowlist.txt");
         std::lock_guard<std::mutex> lock(mu);Require(!receive||!receive->running,"A transfer is already running");SaveReceive(*r);
         auto *payload=new std::shared_ptr<Receive>(r);try{StartThread(RunReceive,payload);}catch(...){delete payload;throw;}receive=r;return true;
     } catch(const std::exception &e) {*error=e.what();return false;}
@@ -1027,17 +996,17 @@ std::vector<std::string> TrackerPeers() {
     for(const auto &p:json.Get("peers").items()) { auto h=p.GetString("host"); if(PeerHost(h)&&out.size()<16) out.push_back(h); }
     return out;
 }
-// Fetches each trusted moderator's list from the project repository and keeps it when newer than
+// Fetches the list of each trusted key from the project repository and keeps it when newer than
 // the one held (saved on disk, so the last good lists still apply offline).
 void SyncCatalogs() {
     std::string url; { std::lock_guard<std::mutex> lock(mu); url=catalog_url; }
-    if(url.empty()||!ModerationEnabled()) return;
-    for(const auto &key:ModerationKeys()) {
+    if(url.empty()||!SignedCatalogEnabled()) return;
+    for(const auto &key:SignedCatalogKeys()) {
         std::string body; DlResponse response;
         bool ok=DlStream(url+key+".json",{},[&](const unsigned char *p,size_t n){
             if(body.size()+n>kCatalogLimit*2) return false; body.append(reinterpret_cast<const char *>(p),n); return true;
         },[]{return false;},&response,true);
-        std::string error; if(ok&&response.status==200) ModerationAccept(body,&error);
+        std::string error; if(ok&&response.status==200) SignedCatalogAccept(body,&error);
     }
 }
 } // namespace
@@ -1046,11 +1015,11 @@ std::string PeerTrackerUrl() { std::lock_guard<std::mutex> lock(mu); return trac
 
 void PeerSetShadowMountUrl(const std::string &url) { std::lock_guard<std::mutex> lock(mu); shadowmount_url=url; }
 void PeerInit(const std::string &dir,const std::string &library,const std::string &apps) {
-#ifdef PEER_MODERATOR_KEYS
-    ModerationSetKeys(ModerationParseKeys(PEER_MODERATOR_KEYS));
+#ifdef PEER_CATALOG_KEY
+    SignedCatalogSetKeys(SignedCatalogParseKeys(PEER_CATALOG_KEY));
 #endif
-    ModerationInit(dir+"/catalogs");
-    std::lock_guard<std::mutex> lock(mu); state_dir=dir; state_path=dir+"/peer-receive.json"; allowlist_path=dir+"/allowlist.txt";
+    SignedCatalogInit(dir+"/catalogs");
+    std::lock_guard<std::mutex> lock(mu); state_dir=dir; state_path=dir+"/peer-receive.json";
     hash_cache_path=dir+"/hash-cache.tsv"; library_dir=Normalize(library); apps_dir=apps; catalog.clear(); LoadHashCache();
     try { Fd fd(open(state_path.c_str(),O_RDONLY|O_NOFOLLOW)); JsonValue j;
         if(JsonValue::Parse(ReadSmall(fd.value,8192),&j)&&PeerHost(j.GetString("host"))&&(Hex(j.GetString("code"),32)||ValidTitleId(j.GetString("title")))) {
@@ -1095,13 +1064,13 @@ std::string PeerStatus() {
     for(const auto &q:queue) waiting.push_back(JsonWriter().Str("title",q.title).Str("name",q.name).Str("host",q.host).Int("size",q.size).Done());
     for(const auto &h:history) done.push_back(JsonWriter().Str("title",h.title).Str("name",h.name).Str("state",h.state).Str("error",h.error).Str("folder",h.destination).Done());
     out.Raw("queue",JsonWriter::Array(waiting)).Raw("history",JsonWriter::Array(done));
-    out.Raw("moderation",JsonWriter().Int("moderators",ModerationKeyCount()).Int("catalogs",ModerationSeqs().size()).Int("approved",ModerationApprovals().size()).Done());
+    out.Raw("catalog",JsonWriter().Int("lists",SignedCatalogSeqs().size()).Int("titles",SignedCatalogApprovals().size()).Done());
     out.Str("build",__DATE__ " " __TIME__); return out.Done();
 }
 bool PeerShare(const std::string &path,std::string *error) {
     try {
         auto normalized=Normalize(path); LocalPath(normalized);
-        auto s=std::make_shared<Share>();s->code=RandomCode();s->id=RandomCode();s->allowed=LoadAllowlist();Require(!s->allowed.empty()||ModerationEnabled(),"Allowlist is empty: add title IDs to allowlist.txt");
+        auto s=std::make_shared<Share>();s->code=RandomCode();s->id=RandomCode();
         s->known=KnownPaths();
         std::lock_guard<std::mutex> lock(mu);Require(!share||share->state!="preparing","Wait for the current selection to finish");
         if(share) share->stop=true;
@@ -1190,11 +1159,11 @@ bool PeerControl(const std::string &action,std::string *error) {
 }
 PeerReply PeerCatalog(const std::string &reviewer) {
     try {
-        auto allowed=LoadAllowlist(); auto approvals=ModerationApprovals(); bool moderated=ModerationEnabled(); std::vector<std::string> items;
+        auto approvals=SignedCatalogApprovals(); std::vector<std::string> items;
         bool review=!reviewer.empty()&&LanHost(reviewer);
         for(const auto &item:CatalogItems()) {
-            bool approved=!moderated||ApprovalFor(approvals,item.id,item.size);
-            if(!Permitted(allowed,item.id)||(!approved&&!review)) continue;
+            bool approved=ApprovalFor(approvals,item.id,item.size);
+            if(!approved&&!review) continue;
             size_t peers; { std::lock_guard<std::mutex> lock(mu); peers=PeersOf(item.id); }
             auto json=TitleJson(item.id,item.name,item.size,item.kind,FormatOf(item),CleanVersion(item.version));
             json.insert(json.size()-1,",\"peers\":"+std::to_string(peers)+(review?std::string(",\"approved\":")+(approved?"true":"false"):""));
@@ -1206,7 +1175,7 @@ PeerReply PeerCatalog(const std::string &reviewer) {
 PeerReply PeerCatalogIcon(const std::string &title) {
     constexpr size_t kIconLimit=2u<<20;
     try {
-        if(!ValidTitleId(title)||!Permitted(LoadAllowlist(),title)) return {404,"Title not served"};
+        if(!ValidTitleId(title)) return {404,"Title not served"};
         for(const auto &item:CatalogItems()) {
             if(item.id!=title) continue;
             std::string png;
@@ -1230,16 +1199,16 @@ PeerReply PeerCatalogIcon(const std::string &title) {
 }
 PeerReply PeerCatalogManifest(const std::string &title,const std::string &reviewer) {
     try {
-        if(!ValidTitleId(title)||!Permitted(LoadAllowlist(),title)) return {404,"Title not served"};
+        if(!ValidTitleId(title)) return {404,"Title not served"};
         std::optional<CatalogItem> item; for(auto &i:CatalogItems()) if(i.id==title) { item=i; break; }
         bool review=!reviewer.empty()&&LanHost(reviewer);
-        if(!item||(ModerationEnabled()&&!review&&!ApprovalFor(ModerationApprovals(),title,item->size))) return {404,"Title not served"};
+        if(!item||(!review&&!ApprovalFor(SignedCatalogApprovals(),title,item->size))) return {404,"Title not served"};
         std::lock_guard<std::mutex> lock(mu); auto &s=catalog[title];
         bool current=s&&s->path==item->path&&s->expected==item->size&&s->mtime==item->mtime&&s->state!="failed";
         if(current&&s->state=="ready") return {200,s->manifest};
         if(!current) {
             auto next=std::make_shared<Share>(); next->id=RandomCode(); next->path=item->path; next->expected=item->size; next->mtime=item->mtime;
-            next->allowed={title}; next->expires=Clock::time_point::max(); StartPrepare(next,item->path,item->alias,title); s=next;
+            next->expires=Clock::time_point::max(); StartPrepare(next,item->path,item->alias,title); s=next;
         }
         return {202,JsonWriter().Str("state","preparing").Int("hashed",s->hashed).Int("total",s->expected).Done()};
     } catch(const std::exception &e) { return {500,e.what()}; }
@@ -1255,35 +1224,30 @@ std::string PeerDiscover(const std::vector<std::string> &extra_hosts) {
     std::set<std::string> hosts; for(const auto &h:SweepSubnet()) hosts.insert(h);
     for(const auto &h:extra_hosts) if(PeerHost(h)) hosts.insert(h);
     for(const auto &h:TrackerPeers()) hosts.insert(h);
-    std::set<std::string> installed=InstalledTitles(), allowed;
+    std::set<std::string> installed=InstalledTitles();
     std::map<std::string,std::string> installed_version; for(const auto &item:CatalogItems()) installed_version.emplace(item.id,CleanVersion(item.version));
-    std::string allow_error; try { allowed=LoadAllowlist(); } catch(const std::exception &e) { allow_error=e.what(); }
-    bool moderated=ModerationEnabled();
-    // The signed lists come from the project repository only; each is checked against the built-in keys.
-    if(moderated) SyncCatalogs();
+    // The signed catalog comes from the project repository only, checked against the built-in key.
+    SyncCatalogs();
     std::vector<std::pair<std::string,JsonValue>> found;
     for(const auto &host:hosts) {
         std::string body; JsonValue json;
         if(!GetCatalog(host,&body)||!JsonValue::Parse(body,&json)||!json.Get("titles").IsArray()) continue;
         found.emplace_back(host,std::move(json));
     }
-    auto approvals=ModerationApprovals();
+    auto approvals=SignedCatalogApprovals();
     std::vector<std::string> peers; size_t hidden_unlisted=0;
     for(const auto &[host,json]:found) {
         std::vector<std::string> titles;
         for(const auto &t:json.Get("titles").items()) {
             auto id=t.GetString("title"); auto size=t.GetNumber("size",0);
             if(!ValidTitleId(id)) continue;
-            if(!Permitted(allowed,id)) { hidden_unlisted++; continue; }
             auto kind=t.GetString("kind"); if(kind!="image"&&kind!="folder"&&kind!="pkg") continue;
             auto bytes=size>0&&size<=kMaxSize?static_cast<uint64_t>(size):0;
             auto name=t.GetString("name").substr(0,255); auto version=CleanVersion(t.GetString("version"));
-            if(moderated) {
-                // Only what a moderator approved, under the name and version the moderator gave it.
-                auto *a=ApprovalFor(approvals,id,bytes); if(!a) { hidden_unlisted++; continue; }
-                if(!a->name.empty()) name=a->name;
-                version=CleanVersion(a->version);
-            }
+            // Only what the catalog lists, under the name and version the catalog gives it.
+            auto *a=ApprovalFor(approvals,id,bytes); if(!a) { hidden_unlisted++; continue; }
+            if(!a->name.empty()) name=a->name;
+            version=CleanVersion(a->version);
             auto json=TitleJson(id,name,bytes,kind,CleanFormat(t.GetString("format")),version);
             auto peers=t.GetNumber("peers",0); json.insert(json.size()-1,",\"peers\":"+std::to_string(peers>0&&peers<1000?static_cast<int>(peers):0)
                 +",\"installed\":"+(installed.count(id)?"true":"false")  // listed, but this console cannot download it again
@@ -1292,8 +1256,8 @@ std::string PeerDiscover(const std::vector<std::string> &extra_hosts) {
         }
         peers.push_back(JsonWriter().Str("host",host).Int("port",kPeerPort).Raw("titles",JsonWriter::Array(titles)).Done());
     }
-    return JsonWriter().Raw("peers",JsonWriter::Array(peers)).Int("scanned",hosts.size()).Int("hidden_unlisted",hidden_unlisted).Str("allowlist_error",allow_error).Done();
+    return JsonWriter().Raw("peers",JsonWriter::Array(peers)).Int("scanned",hosts.size()).Int("hidden_unlisted",hidden_unlisted).Done();
 }
-void PeerSyncModeration() { SyncCatalogs(); }
+void PeerSyncCatalog() { SyncCatalogs(); }
 void PeerSetCatalogUrl(const std::string &url) { std::lock_guard<std::mutex> lock(mu); catalog_url=url; }
 } // namespace prospero

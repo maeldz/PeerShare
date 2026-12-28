@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Test helper: signs a moderator list with the moderator tool's own code, so the native test checks
-that what peershare_mod.py computes and signs is what the console accepts.
+"""Test helper: signs a catalog list with the catalog tool's own code, so the native test checks
+that what peershare_catalog.py computes is what the console accepts.
 
-  moderation_sign.py SEED_HEX SEQ OUT [--approve MANIFEST TITLE VERSION NAME] [--fake TITLE SIZE]
+  catalog_sign.py SEED_HEX SEQ OUT [--approve MANIFEST TITLE VERSION NAME] [--fake TITLE SIZE]
 Prints the public key.
 """
 import hashlib
@@ -10,8 +10,8 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "moderator"))
-from peershare_mod import title_contents  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "catalog"))
+from peershare_catalog import title_contents  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 
@@ -32,7 +32,7 @@ while rest:
         rest = rest[3:]
     else:
         sys.exit(f"unknown {rest[0]}")
-payload = json.dumps({"format": 1, "moderator": "test", "seq": seq, "titles": titles}, ensure_ascii=True, separators=(",", ":"))
+payload = json.dumps({"format": 1, "seq": seq, "titles": titles}, ensure_ascii=True, separators=(",", ":"))
 envelope = {"payload": payload, "key": key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex(),
             "sig": key.sign(payload.encode()).hex()}
 Path(out).write_text(json.dumps(envelope))

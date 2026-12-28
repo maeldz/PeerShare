@@ -1,48 +1,35 @@
 #!/usr/bin/env python3
-"""PeerShare moderator tool: propose titles for the catalog, sign it, publish it in the repository.
+"""PeerShare catalog tool.
 
-The catalog lives in this repository:
-  catalog/titles.json              the proposed and accepted titles, changed by pull request
-  catalog/signed/<public key>.json one moderator's signed copy: what consoles actually accept
+The catalog is catalog/titles.json in this repository, changed by pull request. When a change
+reaches main, the "catalog" GitHub Actions workflow signs it into catalog/signed/<key>.json, which is
+what consoles download. Nobody signs by hand.
 
-Anyone (no key needed):
-  peershare_mod.py titles             titles the consoles on this network offer
-  peershare_mod.py propose TITLE      hash a console's copy of TITLE and add it to catalog/titles.json;
-                                      then commit it on a branch and open a pull request
-Moderators (key in ~/.config/peershare-moderator, mode 0600, never committed or sent anywhere):
-  peershare_mod.py keygen NAME        create a key; its public key goes into MODERATOR_KEYS in the Makefile
-  peershare_mod.py pubkey
-  peershare_mod.py revoke TITLE [--content PREFIX]
-  peershare_mod.py list
-  peershare_mod.py publish [--push]   sign catalog/titles.json as merged into catalog/signed/<key>.json and
-                                      commit it (and push). Consoles fetch it from GitHub within minutes.
+  peershare_catalog.py titles             titles the consoles on this network offer
+  peershare_catalog.py propose TITLE      hash a console's copy of TITLE and add it to catalog/titles.json;
+                                          then commit it on a branch and open a pull request
+  peershare_catalog.py revoke TITLE [--content PREFIX]
+  peershare_catalog.py list
+  peershare_catalog.py check              validate catalog/titles.json as consoles will (pull request check)
+  peershare_catalog.py sign               used by the workflow: sign titles.json with the key in
+                                          $CATALOG_SIGNING_KEY (64 hex) into catalog/signed/<public key>.json
 
-Consoles are found on this machine's /24 (port 7173); nothing to type. Needs: pip install cryptography.
+Consoles are found on this machine's /24 (port 7173); nothing to type. sign needs: pip install cryptography.
 """
 import argparse
 import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import socket
-import stat
-import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-try:
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-except ImportError:  # proposing titles needs no key
-    serialization = Ed25519PrivateKey = None
-
 PORT = 7173
-HOME = Path(os.environ.get("PEERSHARE_MOD_HOME", Path.home() / ".config" / "peershare-moderator"))
-KEY = HOME / "moderator.key"
-STATE = HOME / "state.json"  # this moderator's name and last seq
 REPO = Path(__file__).resolve().parent.parent.parent
 TITLES = REPO / "catalog" / "titles.json"
 SIGNED = REPO / "catalog" / "signed"
@@ -51,27 +38,6 @@ SIGNED = REPO / "catalog" / "signed"
 def die(msg):
     print(msg, file=sys.stderr)
     sys.exit(1)
-
-
-# ---------------------------------------------------------------- key and list
-def load_key():
-    if not KEY.exists():
-        die(f"No key yet: run keygen NAME first ({KEY})")
-    mode = KEY.stat().st_mode
-    if mode & (stat.S_IRWXG | stat.S_IRWXO):
-        die(f"{KEY} is readable by others; chmod 600 it")
-    seed = bytes.fromhex(KEY.read_text().strip())
-    return Ed25519PrivateKey.from_private_bytes(seed)
-
-
-def public_hex(key):
-    return key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-
-
-def load_state():
-    if not STATE.exists():
-        die("No key yet: run keygen NAME first")
-    return json.loads(STATE.read_text())
 
 
 def save_json(path, data):
@@ -92,7 +58,7 @@ def save_titles(titles):
 
 # ---------------------------------------------------------------- content fingerprint
 def title_contents(entries):
-    """Same value as TitleContents() in peer_transfer.cpp: what an approval pins."""
+    """Same value as TitleContents() in peer_transfer.cpp: what a catalog entry pins."""
     by_path = {e["path"]: e for e in entries}
     out = []
     for root in entries:
@@ -128,11 +94,35 @@ def title_contents(entries):
     return out
 
 
+# ---------------------------------------------------------------- validation (as moderation.cpp checks)
+def problems(titles):
+    out, seen = [], set()
+    for i, t in enumerate(titles):
+        where = f"titles[{i}] {t.get('title', '?')}"
+        if set(t) != {"title", "version", "size", "content", "name"}:
+            out.append(f"{where}: needs exactly title, version, size, content, name")
+            continue
+        if not re.fullmatch(r"[A-Z]{4}\d{5}", str(t["title"])):
+            out.append(f"{where}: title must be 4 capital letters and 5 digits")
+        if not re.fullmatch(r"[0-9.]{0,16}", str(t["version"])):
+            out.append(f"{where}: version must be digits and dots, at most 16")
+        if not (isinstance(t["size"], int) and 0 < t["size"] <= 1 << 50):
+            out.append(f"{where}: size must be a positive whole number of bytes")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(t["content"])):
+            out.append(f"{where}: content must be 64 lowercase hex digits (from propose)")
+        if not isinstance(t["name"], str) or len(t["name"]) > 255:
+            out.append(f"{where}: name must be text, at most 255 characters")
+        if (t["title"], t["content"]) in seen:
+            out.append(f"{where}: listed twice")
+        seen.add((t["title"], t["content"]))
+    if len(titles) > 20000:
+        out.append("more than 20000 titles")
+    return out
+
+
 # ---------------------------------------------------------------- network
-def get_json(url, timeout=10, data=None):
-    req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET",
-                                 headers={"Content-Type": "application/json"} if data is not None else {})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+def get_json(url, timeout=10):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
         return r.status, json.loads(r.read() or b"null")
 
 
@@ -184,24 +174,6 @@ def manifest(host, title):
 
 
 # ---------------------------------------------------------------- commands
-def cmd_keygen(args):
-    if KEY.exists():
-        die(f"{KEY} already exists; a moderator keeps one key")
-    HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
-    key = Ed25519PrivateKey.generate()
-    seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
-    fd = os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(seed.hex() + "\n")
-    save_json(STATE, {"moderator": args.name[:64], "seq": 0})
-    print(f"Key saved to {KEY} (keep a private backup; never share it).")
-    print(f"Public key, for MODERATOR_KEYS in the Makefile:\n{public_hex(key)}")
-
-
-def cmd_pubkey(_):
-    print(public_hex(load_key()))
-
-
 def cmd_titles(_):
     listed = {(t["title"], t["size"]) for t in load_titles()}
     hosts = lan_consoles()
@@ -235,7 +207,7 @@ def cmd_propose(args):
     titles.append(entry)
     save_titles(titles)
     print(f"Added to {TITLES.relative_to(REPO)}. Commit it on a branch and open a pull request;")
-    print("a moderator checks the game and signs the catalog after merging.")
+    print("once it is merged, consoles pick it up within minutes.")
 
 
 def cmd_revoke(args):
@@ -245,7 +217,7 @@ def cmd_revoke(args):
     if len(keep) == len(titles):
         die("Nothing matched")
     save_titles(keep)
-    print(f"Removed {len(titles) - len(keep)} entr(ies). Run publish so consoles drop it.")
+    print(f"Removed {len(titles) - len(keep)} entr(ies). Commit and open a pull request.")
 
 
 def cmd_list(_):
@@ -253,49 +225,52 @@ def cmd_list(_):
         print(f"{t['title']}  v{t['version'] or '?':10} {t['size']:>14,}  {t['content'][:16]}  {t['name']}")
     for f in sorted(SIGNED.glob("*.json")):
         p = json.loads(json.loads(f.read_text())["payload"])
-        print(f"signed by {p['moderator']} ({f.stem[:16]}…): seq {p['seq']}, {len(p['titles'])} title(s)")
+        print(f"signed ({f.stem[:16]}…): seq {p['seq']}, {len(p['titles'])} title(s)")
 
 
-def git(*args):
-    return subprocess.run(["git", "-C", str(REPO), *args], check=True, capture_output=True, text=True).stdout
+def cmd_check(_):
+    issues = problems(load_titles())
+    if issues:
+        die("\n".join(issues))
+    print(f"{len(load_titles())} title(s), all valid")
 
 
-def cmd_publish(args):
-    key, state = load_key(), load_state()
+def cmd_sign(_):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    seed = os.environ.get("CATALOG_SIGNING_KEY", "").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", seed):
+        die("CATALOG_SIGNING_KEY is not set (64 hex digits)")
     titles = load_titles()
-    if git("status", "--porcelain", "--", str(TITLES)).strip():
-        die(f"{TITLES.relative_to(REPO)} has uncommitted changes: sign only what was merged")
-    # Never lower than a seq already published, even if the state file was restored from a backup.
-    state["seq"] = max(state["seq"] + 1, int(time.time()))
-    payload = json.dumps({"format": 1, "moderator": state["moderator"], "seq": state["seq"], "titles": titles},
-                         ensure_ascii=True, separators=(",", ":"))
-    pub = public_hex(key)
-    envelope = {"payload": payload, "key": pub, "sig": key.sign(payload.encode()).hex()}
+    issues = problems(titles)
+    if issues:
+        die("\n".join(issues))
+    key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed))
+    pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
     out = SIGNED / f"{pub}.json"
+    previous = 0
+    if out.exists():
+        previous = json.loads(json.loads(out.read_text())["payload"])["seq"]
+    # Consoles keep only a newer list; the time keeps it rising even if two runs land in one second.
+    seq = max(previous + 1, int(time.time()))
+    payload = json.dumps({"format": 1, "seq": seq, "titles": titles},
+                         ensure_ascii=True, separators=(",", ":"))
+    envelope = {"payload": payload, "key": pub, "sig": key.sign(payload.encode()).hex()}
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(envelope) + "\n")
-    save_json(STATE, state)
-    git("add", str(out))
-    git("commit", "-m", f"catalog: {state['moderator']} signs {len(titles)} title(s), seq {state['seq']}", "--", str(out))
-    print(f"Signed {len(titles)} title(s), seq {state['seq']}: {out.relative_to(REPO)} committed.")
-    if args.push:
-        git("push")
-        print("Pushed. Consoles pick it up on their next search or within 10 minutes.")
-    else:
-        print("Run git push (or publish --push) to send it out.")
+    print(f"Signed {len(titles)} title(s), seq {seq}: {out.relative_to(REPO)}")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("keygen"); s.add_argument("name"); s.set_defaults(fn=cmd_keygen)
-    sub.add_parser("pubkey").set_defaults(fn=cmd_pubkey)
     sub.add_parser("titles").set_defaults(fn=cmd_titles)
     s = sub.add_parser("propose"); s.add_argument("title"); s.add_argument("--host"); s.add_argument("--name")
     s.set_defaults(fn=cmd_propose)
     s = sub.add_parser("revoke"); s.add_argument("title"); s.add_argument("--content"); s.set_defaults(fn=cmd_revoke)
     sub.add_parser("list").set_defaults(fn=cmd_list)
-    s = sub.add_parser("publish"); s.add_argument("--push", action="store_true"); s.set_defaults(fn=cmd_publish)
+    sub.add_parser("check").set_defaults(fn=cmd_check)
+    sub.add_parser("sign").set_defaults(fn=cmd_sign)
     args = p.parse_args()
     args.fn(args)
 

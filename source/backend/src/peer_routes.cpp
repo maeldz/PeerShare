@@ -27,10 +27,10 @@ bool Number(const std::string &s,uint64_t *n) {
 void RegisterPeerRoutes(HttpServer *server,const Config &cfg) {
     PeerInit(cfg.root_dir);
     PeerResumeInterrupted();
-    // Picks up newly published moderator lists from the repository even when nobody opens the app, so
+    // Picks up catalog changes from the repository even when nobody opens the app, so
     // this console serves what was approved since. Discovery also syncs, right away.
     { pthread_t tid; pthread_create(&tid,nullptr,[](void *)->void *{
-        sleep(30); for(;;) { PeerSyncModeration(); sleep(600); } return nullptr; },nullptr); pthread_detach(tid); }
+        sleep(30); for(;;) { PeerSyncCatalog(); sleep(600); } return nullptr; },nullptr); pthread_detach(tid); }
     server->Route("GET","/api/peer/status",[](const HttpRequest &){return HttpResponse::Json(PeerStatus());});
     server->Route("POST","/api/peer/share",[](const HttpRequest &r){
         std::string error;if(!PeerShare(Body(r).GetString("path"),&error))return HttpResponse::Json(JsonWriter().Str("error",error).Done(),400);
@@ -49,7 +49,7 @@ void RegisterPeerRoutes(HttpServer *server,const Config &cfg) {
         if(!PeerReceive(j.GetString("host"),port,j.GetString("code"),j.GetString("folder"),&error))return HttpResponse::Json(JsonWriter().Str("error",error).Done(),400);
         return HttpResponse::Json(PeerStatus());
     });
-    // Served to the LAN without a code: every title on this console's allowlist.
+    // Served to the LAN without a code: every title of this console that the catalog lists.
     server->Route("GET","/api/peer/catalog",[](const HttpRequest &r){return Reply(PeerCatalog(r.Query("all")=="1"?r.client:""));});
     server->Route("GET","/api/peer/catalog/manifest",[](const HttpRequest &r){return Reply(PeerCatalogManifest(r.Query("title"),r.Query("all")=="1"?r.client:""));});
     server->Route("GET","/api/peer/catalog/chunk",[](const HttpRequest &r){

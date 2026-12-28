@@ -1,4 +1,4 @@
-// This PS5: what this console is serving to the others (approved in the catalog, and on its allowlist if it has one).
+// This PS5: what this console is serving to the others (the titles the catalog lists).
 import {useCallback} from 'react';
 import {ScrollView, Text, View, VirtualList} from '@ps5-react/core';
 import {localIconUrl} from './api.js';
