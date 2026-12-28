@@ -1,11 +1,18 @@
 {
   "titles": [
     {
-      "title": "PPSA00005",
-      "version": "01.000.000",
-      "size": 134217728,
-      "content": "2101a054a210514d713ee5df3deccd2bd5a02832d93803c8af8a06a8ff962629",
-      "name": "PeerShare Fake 5 (EC2)"
+      "title": "PPSA01547",
+      "version": "01.003.001",
+      "size": 211931824128,
+      "content": "a8bd2b3bfa70a2270245f16589e005f8451e33e39bfa42e7e34d11572da5d94b",
+      "name": "Grand Theft Auto VI"
+    },
+    {
+      "title": "PPSA04609",
+      "version": "01.018.001",
+      "size": 77004341248,
+      "content": "17b048eddf86410419c2352dbd60a99b43becd84fd7e48d6a119112fb81e89d0",
+      "name": "ELDEN RING™"
     }
   ]
 }
