@@ -1378,7 +1378,8 @@ std::string PeerDiscover(const std::vector<std::string> &extra_hosts) {
     for(const auto &h:extra_hosts) if(PeerHost(h)) hosts.insert(h);
     for(const auto &h:TrackerPeers()) hosts.insert(h);
     std::set<std::string> installed=InstalledTitles();
-    std::map<std::string,std::string> installed_version; for(const auto &item:CatalogItems()) installed_version.emplace(item.id,CleanVersion(item.version));
+    std::map<std::string,std::string> installed_version; std::map<std::string,CatalogItem> local;
+    for(const auto &item:CatalogItems()) { installed_version.emplace(item.id,CleanVersion(item.version)); local.emplace(item.id,item); }
     // The signed catalog comes from the project repository only, checked against the built-in key.
     SyncCatalogs();
     std::vector<std::pair<std::string,JsonValue>> found;
@@ -1415,7 +1416,10 @@ std::string PeerDiscover(const std::vector<std::string> &extra_hosts) {
         if(!ValidTitleId(a.title)||a.size==0||a.size>kMaxSize) continue;
         auto version=CleanVersion(a.version);
         if(!seen.insert(a.title+"|"+version+"|"+std::to_string(a.size)).second) continue;
+        // serving: this console shares exactly this variant, so it is one of its seeds.
+        auto mine=local.find(a.title); bool serving=mine!=local.end()&&mine->second.size==a.size;
         listed.push_back(JsonWriter().Str("title",a.title).Str("name",a.name.substr(0,255)).Int("size",a.size).Str("version",version)
+            .Str("kind",serving?mine->second.kind:"").Str("format",serving?FormatOf(mine->second):"").Bool("serving",serving)
             .Bool("installed",installed.count(a.title)).Str("installed_version",installed.count(a.title)?installed_version[a.title]:"").Done());
     }
     return JsonWriter().Raw("peers",JsonWriter::Array(peers)).Raw("catalog",JsonWriter::Array(listed)).Int("scanned",hosts.size()).Int("hidden_unlisted",hidden_unlisted).Done();

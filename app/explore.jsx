@@ -157,7 +157,7 @@ function Sheet({item, status, close, onDownloaded}) {
                 ? <Button label={t('explore.installedAs', {version: versionLabel(item.installed_version)})} disabled />
                 : state
                 ? <Button label={t('explore.already', {state: t(STATE_KEYS[state])})} disabled />
-                : !chosen.seeds
+                : !chosen.hosts.length
                 ? <Button label={t('explore.nobodySharing')} disabled />
                 : <Button label={t('explore.download')} tone="primary" focusKey="sheet:download" onPress={download} />}
               <Button label={t('common.back')} onPress={close} />
@@ -198,7 +198,11 @@ export function ExplorePage({found, searching, refresh, status, setStatus}) {
       }
       return v;
     };
-    for (const t of found?.catalog || []) variantFor(itemFor(t), t);
+    for (const t of found?.catalog || []) {
+      const v = variantFor(itemFor(t), t);
+      // This PS5 serves it too: it counts as a seed (other consoles download from it).
+      if (t.serving) { v.seeds++; v.self = true; }
+    }
     for (const peer of found?.peers || [])
       for (const t of peer.titles || []) {
         const v = variantFor(itemFor(t), t);
