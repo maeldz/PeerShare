@@ -6,6 +6,14 @@ Direct transfer of games and homebrew between PS5 consoles, on the local network
 
 Only copy content between consoles that you have the right to copy.
 
+## Screenshots
+
+| Explore | Title |
+| --- | --- |
+| <img src="docs/screenshots/explore.png" alt="Explore: every title in the catalog, with seeds and peers"> | <img src="docs/screenshots/title.png" alt="A title's sheet: ID, format, size, version and seeds"> |
+| **Downloads** | **This PS5** |
+| <img src="docs/screenshots/downloads.png" alt="Downloads: the current download, the queue and the history"> | <img src="docs/screenshots/library.png" alt="This PS5: the titles this console shares with others"> |
+
 ## Build
 
 ```sh
