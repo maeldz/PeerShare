@@ -1,9 +1,10 @@
-// Explorar: every title the consoles PeerShare found are serving, as a grid of covers with search.
+// Explore: every title the consoles PeerShare found are serving, as a grid of covers with search.
 // Cross on a cover opens its sheet with the download button.
 import {useCallback, useMemo, useState} from 'react';
 import {AnimatePresence, FocusScope, Keyboard, Path, ScrollView, Svg, Text, View, VirtualList, motion, useFocus} from '@ps5-react/core';
 import {api, iconUrl} from './api.js';
 import {Button, Chip, Cover, FocusText, bytes, font, kindLabel} from './ui.jsx';
+import {translate, useI18n} from './i18n.jsx';
 
 const COLUMNS = 6;
 const CARD = 232;      // cover side
@@ -11,7 +12,7 @@ const CARD_H = 384;    // cover, two lines of name, the size line, seeds and pee
 const GAP = 36;
 
 // Versions as the console writes them (01.020.000), newest first; a missing one sorts last.
-const versionLabel = v => v || 'versão desconhecida';
+const versionLabel = v => v || translate('explore.versionUnknown');
 function newer(a, b) {
   const pa = (a.version || '').split('.').map(Number), pb = (b.version || '').split('.').map(Number);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
@@ -22,7 +23,7 @@ function newer(a, b) {
 }
 // What this PS5 can do with one version of a title it may already have.
 function variantState(item, variant, status) {
-  if (item.installed) return !item.installed_version || variant.version === item.installed_version ? 'instalado' : 'outra';
+  if (item.installed) return !item.installed_version || variant.version === item.installed_version ? 'installed' : 'other';
   return downloadState(status, item.title);
 }
 
@@ -31,23 +32,28 @@ const fold = text => (text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '
 
 export function downloadState(status, title) {
   const r = status?.receive;
-  if (r && r.title === title && ['connecting', 'waiting', 'receiving', 'installing'].includes(r.state)) return 'baixando';
-  if (r && r.title === title && r.state === 'paused') return 'pausado';
-  if (status?.queue?.some(q => q.title === title)) return 'na fila';
+  if (r && r.title === title && ['connecting', 'waiting', 'receiving', 'installing'].includes(r.state)) return 'downloading';
+  if (r && r.title === title && r.state === 'paused') return 'paused';
+  if (status?.queue?.some(q => q.title === title)) return 'queued';
   return null;
 }
 
 // Seeds: consoles serving the title now. Peers: consoles that fetched pieces of it in the last minute.
+// Download states by name, for the card and the sheet's button.
+const STATE_KEYS = {downloading: 'explore.stateDownloading', paused: 'explore.statePaused', queued: 'explore.stateQueued'};
+
 function Swarm({item}) {
+  const {t} = useI18n();
   return (
     <View className="flex-row gap-4 items-center">
-      <Text className={`font-exo text-xs ${item.seeds > 1 ? 'text-good' : 'text-warn'}`}>{`${item.seeds} seed${item.seeds === 1 ? '' : 's'}`}</Text>
-      <Text className="font-exo text-xs text-subtle">{`${item.peers} peer${item.peers === 1 ? '' : 's'}`}</Text>
+      <Text className={`font-exo text-xs ${item.seeds > 1 ? 'text-good' : 'text-warn'}`}>{t('common.seeds', {count: item.seeds})}</Text>
+      <Text className="font-exo text-xs text-subtle">{t('common.peers', {count: item.peers})}</Text>
     </View>
   );
 }
 
 function Card({item, state, onPress}) {
+  const {t} = useI18n();
   return (
     <View onPress={onPress} focusKey={`card:${item.title}`}
       style={{width: CARD + 16, height: CARD_H}}
@@ -56,7 +62,7 @@ function Card({item, state, onPress}) {
       <FocusText numberOfLines={2} className="font-exo text-sm text-muted">{item.name || item.title}</FocusText>
       <View className="flex-row justify-between items-center">
         <Text className="font-exo text-xs text-subtle">{bytes(item.size)}</Text>
-        {state ? <Text className={`font-exo text-xs ${state === 'instalado' ? 'text-good' : 'text-accent-hi'}`}>{state === 'instalado' ? 'Já instalado' : state}</Text> : null}
+        {state ? <Text className={`font-exo text-xs ${state === 'installed' ? 'text-good' : 'text-accent-hi'}`}>{state === 'installed' ? t('explore.alreadyInstalled') : t(STATE_KEYS[state])}</Text> : null}
       </View>
       <Swarm item={item} />
     </View>
@@ -78,11 +84,12 @@ function Chevron({up}) {
 function Versions({item, chosen, setChosen}) {
   const [open, setOpen] = useState(false);
   const {focus} = useFocus();
-  const row = v => `${versionLabel(v.version)} · ${bytes(v.size)} · ${v.seeds} seed${v.seeds === 1 ? '' : 's'}`;
+  const {t} = useI18n();
+  const row = v => `${versionLabel(v.version)} · ${bytes(v.size)} · ${t('common.seeds', {count: v.seeds})}`;
   const close = () => { setOpen(false); focus('sheet:version'); return true; };
   return (
     <View style={{position: 'relative', zIndex: open ? 50 : 0}} className="gap-2">
-      <Text style={font.small}>Versão</Text>
+      <Text style={font.small}>{t('explore.version')}</Text>
       <View onPress={() => setOpen(!open)} focusKey="sheet:version"
         className="flex-row items-center justify-between px-6 py-3 rounded-xl border-2 border-line bg-surface-2 focused:border-accent-hi">
         <FocusText className="font-exo text-base text-fg">{row(chosen)}</FocusText>
@@ -101,7 +108,7 @@ function Versions({item, chosen, setChosen}) {
                   onPress={() => { setChosen(v); close(); }}
                   className="flex-row items-center justify-between px-6 py-3 rounded-lg border-2 border-transparent focused:bg-surface-3 focused:border-accent-hi">
                   <FocusText className={`font-exo text-sm ${v.key === chosen.key ? 'text-fg' : 'text-muted'}`}>{row(v)}</FocusText>
-                  {item.installed && v.version === item.installed_version ? <Text className="font-exo text-xs text-good">Instalada</Text> : null}
+                  {item.installed && v.version === item.installed_version ? <Text className="font-exo text-xs text-good">{t('explore.installedTag')}</Text> : null}
                 </View>
               ))}
             </FocusScope>
@@ -113,15 +120,16 @@ function Versions({item, chosen, setChosen}) {
 }
 
 function Sheet({item, status, close, onDownloaded}) {
+  const {t} = useI18n();
   const [message, setMessage] = useState(null);
   const [chosen, setChosen] = useState(item.variants[0]);
   const state = variantState(item, chosen, status);
   const download = async () => {
-    setMessage({text: 'Enviando pedido…'});
+    setMessage({text: t('explore.sending')});
     try {
       const after = await api.download({...chosen, title: item.title, name: item.name});
       const queued = after?.queue?.some(q => q.title === item.title);
-      setMessage({text: queued ? 'Na fila: começa quando o download atual terminar.' : 'Download iniciado. Continua mesmo se você fechar o app.', tone: 'good'});
+      setMessage({text: t(queued ? 'explore.queuedMessage' : 'explore.startedMessage'), tone: 'good'});
       onDownloaded(after);
     } catch (error) {
       setMessage({text: error.message, tone: 'bad'});
@@ -142,14 +150,14 @@ function Sheet({item, status, close, onDownloaded}) {
             <Swarm item={chosen} />
             <Versions item={item} chosen={chosen} setChosen={setChosen} />
             <View className="flex-row gap-4 mt-4">
-              {state === 'instalado'
-                ? <Button label="Já instalado" disabled />
-                : state === 'outra'
-                ? <Button label={`Instalada: ${versionLabel(item.installed_version)}`} disabled />
+              {state === 'installed'
+                ? <Button label={t('explore.alreadyInstalled')} disabled />
+                : state === 'other'
+                ? <Button label={t('explore.installedAs', {version: versionLabel(item.installed_version)})} disabled />
                 : state
-                ? <Button label={`Já está ${state}`} disabled />
-                : <Button label="Baixar" tone="primary" focusKey="sheet:download" onPress={download} />}
-              <Button label="Voltar" onPress={close} />
+                ? <Button label={t('explore.already', {state: t(STATE_KEYS[state])})} disabled />
+                : <Button label={t('explore.download')} tone="primary" focusKey="sheet:download" onPress={download} />}
+              <Button label={t('common.back')} onPress={close} />
             </View>
             {message ? <Text className={`font-exo text-sm ${message.tone === 'bad' ? 'text-bad' : message.tone === 'good' ? 'text-good' : 'text-muted'}`}>{message.text}</Text> : null}
           </View>
@@ -163,6 +171,7 @@ export function ExplorePage({found, searching, refresh, status, setStatus}) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(null);
   const {focus} = useFocus();
+  const {t, locale} = useI18n();
 
   const items = useMemo(() => {
     // One card per title ID, one variant per version and size: only consoles serving exactly the same
@@ -195,38 +204,37 @@ export function ExplorePage({found, searching, refresh, status, setStatus}) {
   const search = async () => {
     if (!Keyboard.available) return;
     try {
-      const {status: result, text} = await Keyboard.open({title: 'Buscar títulos', text: query, enter: 'search', maxLength: 64, placeholder: 'Nome ou ID'});
+      const {status: result, text} = await Keyboard.open({title: t('explore.keyboardTitle'), text: query, enter: 'search', maxLength: 64, placeholder: t('explore.keyboardPlaceholder')});
       if (result === 'done') setQuery(text);
     } catch { /* keyboard already open */ }
   };
 
   const renderItem = useCallback(({item}) => (
-    <Card item={item} state={item.installed ? 'instalado' : downloadState(status, item.title)} onPress={() => setOpen(item)} />
-  ), [status]);
+    <Card item={item} state={item.installed ? 'installed' : downloadState(status, item.title)} onPress={() => setOpen(item)} />
+  ), [status, locale]);
   return (
     <View className="flex-1 gap-6">
       <FocusScope focusKey="explore:bar">
         <View className="flex-row items-center gap-4">
           <View onPress={search} focusKey="explore:search" style={{width: 760}}
             className="flex-row items-center gap-4 px-8 py-4 rounded-full border-2 border-line bg-surface focused:border-accent-hi">
-            <Text className="font-exo text-base text-accent-hi">Buscar</Text>
+            <Text className="font-exo text-base text-accent-hi">{t('explore.search')}</Text>
             <FocusText className={`font-exo text-base ${query ? 'text-fg' : 'text-subtle'}`} numberOfLines={1}>
-              {query || 'nome ou ID do título'}
+              {query || t('explore.searchHint')}
             </FocusText>
           </View>
-          {query ? <Button label="Limpar" onPress={() => setQuery('')} /> : null}
-          <Button label={searching ? 'Atualizando…' : 'Atualizar'} onPress={searching ? undefined : refresh} />
+          {query ? <Button label={t('common.clear')} onPress={() => setQuery('')} /> : null}
+          <Button label={t(searching ? 'explore.refreshing' : 'common.refresh')} onPress={searching ? undefined : refresh} />
         </View>
       </FocusScope>
       <Text style={font.small}>
-        {searching ? 'Atualizando a lista…'
-          : `${items.length} título${items.length === 1 ? '' : 's'} disponíve${items.length === 1 ? 'l' : 'is'}`}
+        {searching ? t('explore.refreshingList') : t('explore.available', {count: items.length})}
       </Text>
       {found?.error ? <Text className="font-exo text-sm text-bad">{found.error}</Text> : null}
       {items.length === 0 && !searching ? (
         <View className="flex-1 items-center justify-center gap-3">
-          <Text style={font.heading}>{query ? 'Nada encontrado para essa busca' : 'Nenhum título disponível'}</Text>
-          <Text style={font.muted}>Nenhum console com PeerShare está oferecendo títulos agora.</Text>
+          <Text style={font.heading}>{t(query ? 'explore.noMatch' : 'explore.none')}</Text>
+          <Text style={font.muted}>{t('explore.noneHint')}</Text>
         </View>
       ) : (
         <ScrollView className="flex-1">

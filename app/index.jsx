@@ -8,8 +8,10 @@ import {ExplorePage} from './explore.jsx';
 import {LibraryPage} from './library.jsx';
 import PeerShareSplash from './splash.jsx';
 import {Button, FocusText, font} from './ui.jsx';
+import {I18nProvider, translate, useI18n} from './i18n.jsx';
+import {LanguagePicker} from './language.jsx';
 
-const TABS = [['explore', 'Explorar'], ['downloads', 'Downloads'], ['library', 'Neste PS5']];
+const TABS = ['explore', 'downloads', 'library'];
 
 function Tab({id, label, active, badge, onFocus, onPress}) {
   return (
@@ -30,6 +32,7 @@ function Tab({id, label, active, badge, onFocus, onPress}) {
 const SPLASH_CYCLES = 2;
 
 function Boot({step, error, retry, onCycle}) {
+  const {t} = useI18n();
   return (
     <View className="w-screen h-screen bg-canvas">
       <View className="absolute inset-0"><PeerShareSplash onCycle={onCycle} /></View>
@@ -37,7 +40,7 @@ function Boot({step, error, retry, onCycle}) {
         <Text className={`font-exo text-base ${error ? 'text-bad' : 'text-muted'}`}>{error || step}</Text>
         {error ? (
           <FocusScope autoFocus>
-            <Button label="Tentar de novo" tone="primary" onPress={retry} />
+            <Button label={t('boot.retry')} tone="primary" onPress={retry} />
           </FocusScope>
         ) : null}
       </View>
@@ -46,11 +49,12 @@ function Boot({step, error, retry, onCycle}) {
 }
 
 function App() {
-  const [boot, setBoot] = useState({step: 'Conectando ao serviço PeerShare…'});
+  const {t} = useI18n();
+  const [boot, setBoot] = useState(() => ({step: translate('boot.connecting')}));
   const [splashDone, setSplashDone] = useState(false);
   const cycles = useRef(0);
   const ready = useRef(false);
-  const lastStep = useRef('Conectando ao serviço PeerShare…');  // shown until the splash leaves
+  const lastStep = useRef(translate('boot.connecting'));  // shown until the splash leaves
   if (boot?.step) lastStep.current = boot.step;
   ready.current = !boot;
   const onCycle = useCallback(() => {
@@ -66,7 +70,7 @@ function App() {
   const alive = useRef(true);
 
   const start = useCallback(async () => {
-    setBoot({step: 'Conectando ao serviço PeerShare…'});
+    setBoot({step: translate('boot.connecting')});
     try {
       setStatus(await ensurePayload(step => setBoot({step})));
       setBoot(null);
@@ -99,37 +103,39 @@ function App() {
 
   if (boot || !splashDone) return <Boot {...(boot?.error ? boot : {step: lastStep.current})} retry={start} onCycle={onCycle} />;
 
-  const inTabs = focusedKey?.startsWith('tab:') ?? true;
+  const inTabs = (focusedKey?.startsWith('tab:') || focusedKey?.startsWith('lang')) ?? true;
   const pending = (moving || status?.receive?.state === 'paused' ? 1 : 0) + (status?.queue?.length || 0);
   return (
     <View className="w-screen h-screen bg-canvas px-16 py-10 gap-8">
-      <View className="flex-row items-center justify-between">
-        <View className="flex-row items-center gap-10">
-          <View className="gap-1">
-            <Text className="font-exo text-xs text-accent-hi tracking-widest">COMPARTILHAMENTO ENTRE CONSOLES</Text>
-            <Text style={font.title}>PeerShare</Text>
-          </View>
-          <FocusScope focusKey="tabs" autoFocus wrap>
+      {/* One focus scope for the header row: Left and Right loop over the tabs and the language button. */}
+      <FocusScope focusKey="tabs" autoFocus wrap>
+        <View style={{zIndex: 60}} className="flex-row items-center justify-between">
+          <View className="flex-row items-center gap-10">
+            <View className="gap-1">
+              <Text className="font-exo text-xs text-accent-hi tracking-widest">{t('app.tagline')}</Text>
+              <Text style={font.title}>PeerShare</Text>
+            </View>
             <View className="flex-row gap-2 p-1 rounded-full bg-surface border-2 border-line">
-              {TABS.map(([id, label]) => (
-                <Tab key={id} id={id} label={label} active={tab === id} badge={id === 'downloads' ? pending : 0}
+              {TABS.map(id => (
+                <Tab key={id} id={id} label={t(`tabs.${id}`)} active={tab === id} badge={id === 'downloads' ? pending : 0}
                   onFocus={() => setTab(id)} onPress={() => focus('content')} />
               ))}
             </View>
-          </FocusScope>
-        </View>
-        <View className="items-end gap-2">
-          {found ? (
-            <View className="flex-row items-center gap-3">
-              <View className="w-3 h-3 rounded-full bg-good" />
-              <Text className="font-exo text-sm text-good">
-                {`${found.peers?.length || 0} console${found.peers?.length === 1 ? '' : 's'} online`}
-              </Text>
+          </View>
+          <View className="flex-row items-center gap-8">
+            <View className="items-end gap-2">
+              {found ? (
+                <View className="flex-row items-center gap-3">
+                  <View className="w-3 h-3 rounded-full bg-good" />
+                  <Text className="font-exo text-sm text-good">{t('app.online', {count: found.peers?.length || 0})}</Text>
+                </View>
+              ) : null}
+              <Text style={font.small}>{status?.build ? t('app.service', {build: status.build}) : ''}</Text>
             </View>
-          ) : null}
-          <Text style={font.small}>{status?.build ? `serviço ativo · ${status.build}` : ''}</Text>
+            <LanguagePicker />
+          </View>
         </View>
-      </View>
+      </FocusScope>
       <FocusScope focusKey="content" onBack={() => { focus(`tab:${tab}`); return true; }}>
         <View className="flex-1">
           {tab === 'explore' ? <ExplorePage found={found} searching={searching} refresh={refresh} status={status} setStatus={setStatus} /> : null}
@@ -138,10 +144,10 @@ function App() {
         </View>
       </FocusScope>
       <Text style={font.small}>
-        {inTabs ? 'Direcional: trocar aba    X: entrar' : 'Direcional: mover    X: escolher    O: voltar às abas    PS: sair (os downloads continuam)'}
+        {inTabs ? t('app.hintTabs') : t('app.hintContent')}
       </Text>
     </View>
   );
 }
 
-AppRegistry.registerComponent('peershare', () => App);
+AppRegistry.registerComponent('peershare', () => () => <I18nProvider><App /></I18nProvider>);

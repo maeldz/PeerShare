@@ -17,4 +17,7 @@ Third-party material, each under its own license:
 - BC7 encoder in app/art/make_home_art.py, adapted from Jobee'sLair
   (packaging/brand/make_home_art.py), GPL-3.0, Copyright (C) 2026 JVK3R.
 
+- Flags in app/assets/flags/ (rendered to PNG), from flag-icons (https://github.com/lipis/flag-icons),
+  MIT License, as used by ProsperoMgr.
+
 - Exo 2 font (app/assets/Exo2.ttf), SIL Open Font License 1.1 — see app/notices/.

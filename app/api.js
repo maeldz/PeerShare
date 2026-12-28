@@ -2,6 +2,7 @@
 // the queue, serving this console's titles) and keeps doing it after the app closes; the app only
 // shows it and sends commands.
 import {FileSystem, Http, Payloads} from '@ps5-react/core';
+import {translate} from './i18n.jsx';
 
 export const PORT = 7173;
 const LOCAL = `http://127.0.0.1:${PORT}`;
@@ -43,12 +44,12 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function ensurePayload(onStep) {
   let last = null;
   try { return await api.status(); } catch (error) { last = error; }
-  onStep?.('Iniciando o serviço PeerShare…');
+  onStep?.(translate('boot.starting'));
   const sent = Payloads.send(PAYLOAD, {port: 9021});
-  if (!sent.ok) throw new Error(`Não foi possível iniciar o serviço: ${sent.error}`);
+  if (!sent.ok) throw new Error(translate('boot.sendFailed', {error: sent.error}));
   for (let i = 0; i < 20; i++) {
     await sleep(500);
     try { return await api.status(); } catch (error) { last = error; }
   }
-  throw new Error(`O serviço PeerShare não respondeu na porta 7173: ${last?.message || 'sem detalhes'}`);
+  throw new Error(translate('boot.noAnswer', {error: last?.message || translate('boot.noDetails')}));
 }

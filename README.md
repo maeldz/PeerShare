@@ -46,6 +46,7 @@ The old tile is only installed by builds with `-DPEERSHARE_WEB_TILE`.
   - **Explore**: cover grid, search by name or ID, and a title sheet with the version picker and the Download button. Titles this console already has are listed but marked as installed.
   - **Downloads**: the current download with speed, time left and its sources, pause, resume and cancel (press twice; deletes the partial files), the queue and the history.
   - **This PS5**: what this console shares.
+- Languages: English and Portuguese (Brazil), the same scheme as ProsperoMgr's frontend. The flag button at the right of the header opens the list; the choice is saved in the app's data folder, and the first launch follows the console's system language. Texts live in `app/locales/` (`en-US.json` is the canonical key set); `node app/scripts/check-locales.mjs` checks that every locale has the same keys and placeholders.
 - The payload downloads, not the app. Closing the app or starting a game interrupts nothing, and the queue (`/data/PeerShare/queue.json`) carries on by itself, even after the payload restarts.
 - On start, the app looks for the service on `127.0.0.1:7173`. If it is not running, it sends the bundled `payload/PeerShare.elf` to elfldr (port 9021).
 - Covers are each title's `icon0.png`, served by `GET /api/peer/catalog/icon?title=` on the source console. The route uses `/user/appmeta/<ID>/` or reads it from inside the image or folder.

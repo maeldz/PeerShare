@@ -1,0 +1,97 @@
+{
+  "app": {
+    "tagline": "COMPARTILHAMENTO ENTRE CONSOLES",
+    "online": "{count, plural, one {# console online} other {# consoles online}}",
+    "service": "serviço ativo · {build}",
+    "hintTabs": "Direcional: trocar aba    X: entrar",
+    "hintContent": "Direcional: mover    X: escolher    O: voltar às abas    PS: sair (os downloads continuam)"
+  },
+  "tabs": {
+    "explore": "Explorar",
+    "downloads": "Downloads",
+    "library": "Neste PS5"
+  },
+  "boot": {
+    "connecting": "Conectando ao serviço PeerShare…",
+    "starting": "Iniciando o serviço PeerShare…",
+    "retry": "Tentar de novo",
+    "sendFailed": "Não foi possível iniciar o serviço: {error}",
+    "noAnswer": "O serviço PeerShare não respondeu na porta 7173: {error}",
+    "noDetails": "sem detalhes"
+  },
+  "language": {
+    "select": "Idioma"
+  },
+  "common": {
+    "refresh": "Atualizar",
+    "clear": "Limpar",
+    "back": "Voltar",
+    "kindImage": "Imagem",
+    "kindFolder": "Pasta",
+    "lan": "Rede local",
+    "internet": "Internet",
+    "seeds": "{count, plural, one {# seed} other {# seeds}}",
+    "peers": "{count, plural, one {# peer} other {# peers}}"
+  },
+  "explore": {
+    "versionUnknown": "versão desconhecida",
+    "version": "Versão",
+    "installedTag": "Instalada",
+    "installedAs": "Instalada: {version}",
+    "alreadyInstalled": "Já instalado",
+    "already": "Já está {state}",
+    "stateDownloading": "baixando",
+    "statePaused": "pausado",
+    "stateQueued": "na fila",
+    "sending": "Enviando pedido…",
+    "queuedMessage": "Na fila: começa quando o download atual terminar.",
+    "startedMessage": "Download iniciado. Continua mesmo se você fechar o app.",
+    "download": "Baixar",
+    "keyboardTitle": "Buscar títulos",
+    "keyboardPlaceholder": "Nome ou ID",
+    "search": "Buscar",
+    "searchHint": "nome ou ID do título",
+    "refreshing": "Atualizando…",
+    "refreshingList": "Atualizando a lista…",
+    "available": "{count, plural, one {# título disponível} other {# títulos disponíveis}}",
+    "noMatch": "Nada encontrado para essa busca",
+    "none": "Nenhum título disponível",
+    "noneHint": "Nenhum console com PeerShare está oferecendo títulos agora."
+  },
+  "downloads": {
+    "connecting": "Conectando",
+    "waiting": "Preparando no outro console",
+    "receiving": "Baixando",
+    "installing": "Instalando",
+    "paused": "Pausado",
+    "failed": "Falhou",
+    "done": "Concluído",
+    "cancelled": "Cancelado",
+    "now": "Agora",
+    "codeTransfer": "Transferência por código",
+    "progress": "{done} de {total} · {percent}%",
+    "left": "faltam {time}",
+    "files": "{completed}/{count} arquivos",
+    "sourceDifferent": "outra versão",
+    "sourceChecking": "conferindo",
+    "sourceFailed": "falhou",
+    "savedTo": "Salvo em {folder}",
+    "pause": "Pausar",
+    "resume": "Continuar",
+    "retry": "Tentar de novo",
+    "cancel": "Cancelar",
+    "confirmCancel": "Confirmar: apagar o parcial",
+    "empty": "Nenhum download. Escolha um título em Explorar.",
+    "queue": "Na fila · {count}",
+    "queueEmpty": "A fila está vazia.",
+    "remove": "Remover",
+    "queueHint": "A fila segue sozinha no PS5, mesmo com o app fechado ou outro jogo aberto.",
+    "history": "Histórico",
+    "historyEmpty": "Nada por aqui ainda."
+  },
+  "library": {
+    "shared": "{count, plural, one {# título compartilhado com outros consoles} other {# títulos compartilhados com outros consoles}}",
+    "hint": "Outros consoles com PeerShare veem estes títulos em Explorar.",
+    "none": "Nada compartilhado"
+  }
+}
