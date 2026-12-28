@@ -27,8 +27,6 @@
     "back": "Back",
     "kindImage": "Image",
     "kindFolder": "Folder",
-    "lan": "Local network",
-    "internet": "Internet",
     "seeds": "{count, plural, one {# seed} other {# seeds}}",
     "peers": "{count, plural, one {# peer} other {# peers}}"
   },

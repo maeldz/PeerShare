@@ -10,7 +10,7 @@ The signature is there because the PS5's HTTPS does not check certificates: with
 
 ## Adding a title
 
-You need a PS5 running PeerShare on the same network, and Python 3.
+You need a PS5 running PeerShare that this computer can reach at a private address, and Python 3.
 
 ```sh
 python3 tools/catalog/peershare_catalog.py titles            # what the consoles on the network offer

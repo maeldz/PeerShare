@@ -27,8 +27,6 @@
     "back": "Voltar",
     "kindImage": "Imagem",
     "kindFolder": "Pasta",
-    "lan": "Rede local",
-    "internet": "Internet",
     "seeds": "{count, plural, one {# seed} other {# seeds}}",
     "peers": "{count, plural, one {# peer} other {# peers}}"
   },

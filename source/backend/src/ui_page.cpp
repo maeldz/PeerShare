@@ -30,7 +30,7 @@ details{margin-top:24px}summary{cursor:pointer;color:#bbb}
 <body>
 <h1>PeerShare</h1>
 <p class="muted">Baixa jogos e homebrews de outros PS5 na mesma rede. Só aparecem títulos do catálogo que este console ainda não tem.</p>
-<p class="warn">Experimental. A transferência não é criptografada: use apenas em rede local confiável.</p>
+<p class="warn">Experimental. A transferência não é criptografada; a integridade vem do catálogo assinado.</p>
 <div id="err" class="err" role="alert"></div>
 
 <h2>Disponíveis na rede</h2>

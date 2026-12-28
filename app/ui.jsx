@@ -24,10 +24,6 @@ const FORMATS = {exfat: 'exFAT', pkg: 'PKG', ffpkg: 'ffpkg', ffpfs: 'ffpfs', ffp
 export const kindLabel = (kind, format) =>
   FORMATS[format] || format || ({image: translate('common.kindImage'), folder: translate('common.kindFolder'), pkg: 'PKG'}[kind] || kind || '');
 
-export function isLan(host) {
-  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host || '');
-}
-export const sourceLabel = host => `${translate(isLan(host) ? 'common.lan' : 'common.internet')} · ${host}`;
 
 const brighten = tw`text-fg`;
 /** Text that turns white while its focusable parent has focus (className compiles to `style` here). */

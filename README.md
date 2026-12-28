@@ -2,7 +2,7 @@
 
 # PeerShare
 
-Direct transfer of games and homebrew between PS5 consoles, on the local network or over the internet through a tracker. It has its own ELF payload and a native fullscreen app.
+Direct transfer of games and homebrew between PS5 consoles over the internet, found through a tracker. It has its own ELF payload and a native fullscreen app.
 
 Only copy content between consoles that you have the right to copy.
 
@@ -34,7 +34,7 @@ The app's home screen images (`app/sce_sys/pic0.dds`, `pic1.dds`) are generated:
 ## Usage
 
 1. Send the ELF to elfldr (port 9021). It replaces the running instance.
-2. Open `http://<ps5-ip>:7173/` in a browser on a computer on the same network.
+2. Open `http://<ps5-ip>:7173/` in a browser on a computer that can reach the console.
 3. On the PS5 that has the files: type the path of the folder or file and click **Share**. Note the code.
 4. On the receiving PS5: enter the other PS5's address, the port (7173), the code and the destination folder. The destination folder must exist.
 
@@ -73,7 +73,7 @@ Every PS5 running PeerShare automatically serves the titles in the [catalog](cat
 
 - ShadowMount+ identifies the titles (API on `127.0.0.1:10101`, `POST /api/v1/games`), so any format it knows is included: `.exfat`, `.ffpkg`, `.ffpfs` and `.ffpfsc` images, folders with `sce_sys/param.json`, and installed packages (`/user/app/<ID>/app.pkg`). If ShadowMount+ does not answer, PeerShare scans `/data/homebrew` itself for `.exfat` images, `.pkg` packages and title folders.
 - Each title shows its version and size. Different versions or sizes of the same ID are separate choices in the version picker.
-- Discovery: PeerShare probes port 7173 on every address of the local subnet (at most the /24), then asks the tracker for peers on other networks. Addresses can also be entered in the web page.
+- Discovery: PeerShare asks the tracker for peers. Addresses can also be entered in the web page.
 - Titles this console already has (known to ShadowMount+, in `/data/homebrew` or installed in `/user/app`) are listed, marked as installed, and cannot be downloaded again.
 - Several consoles serving exactly the same files share the download: chunks come from all of them, and a source that fails is dropped.
 - Nobody hashes a title before sending or downloading it. The receiver checks every chunk against the catalog as it arrives (see [Verification](#verification)), so a download starts at once and a bad chunk is caught before it is written.
@@ -91,11 +91,11 @@ A catalog entry's `content` pins the exact bytes of a title in one of two ways:
 - PS5 packages (`.pkg` with the `FIH` header): the SHA-256 of the 64 KiB header and the container at the end of the file (about 0.1% of it). The container already holds the SHA3-256 of every 64 KiB block of the image. The receiver fetches the header and container first (kept in `/data/PeerShare/verify/`), checks them against the entry, then checks each block as it arrives. Proposing a PS5 package reads only that part: seconds, even for 200 GB.
 - Anything else (images, folders, PS4 packages): each file is cut into 4 MiB pieces and the catalog keeps the SHA-256 of every piece in `catalog/pieces/<content>.json`. The receiver downloads that list (kept in `/data/PeerShare/pieces/`) and checks each piece as it arrives. Proposing reads the title once, with several threads, on the proposer's console only.
 
-### Peers on other networks (tracker)
+### Tracker
 
-Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_URL=http://host:7173`; the current default is the test server. `make TRACKER_URL=` makes a LAN-only build.
+Discovery uses a tracker. Its URL is built in: `make TRACKER_URL=http://host:7173`; the current default is the test server.
 
-- When searching, the PS5 calls `GET <tracker>/api/tracker/peers` and probes those hosts like LAN ones. Only unicast public or LAN IPv4 addresses are accepted, at most 16.
+- When searching, the PS5 calls `GET <tracker>/api/tracker/peers` and probes those hosts. Only unicast IPv4 addresses are accepted, at most 16.
 - The PS5 does not announce itself: behind CGNAT nobody outside could download from it.
 - The tracker and internet peers run the Linux build (`tools/linux/build.sh`, which produces `build/peershare-linux`): the same engine, routes and page as on the PS5.
   - `PEERSHARE_TRACKER=1` turns on the tracker.
@@ -123,10 +123,10 @@ Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_UR
 | GET | `/api/peer/manifest?code=` | Used by the receiver |
 | GET | `/api/peer/chunk?code=&index=&offset=` | Used by the receiver |
 | POST | `/api/peer/quit` | Stops this PeerShare (called by a new version on start) |
-| GET | `/api/peer/catalog` | Titles this console serves (no code). `?all=1` from the LAN also lists titles not in the catalog, to propose them |
-| GET | `/api/peer/catalog/manifest?title=` | The manifest (`&all=1` from the LAN: titles not in the catalog too) |
-| GET | `/api/peer/catalog/fingerprint?title=` | LAN only: 202 while it runs, then `{title, size, content, scheme}` for the catalog |
-| GET | `/api/peer/catalog/pieces?title=` | LAN only: the piece list of the last fingerprint (`pieces` scheme) |
+| GET | `/api/peer/catalog` | Titles this console serves (no code). `?all=1` from a private address also lists titles not in the catalog, to propose them |
+| GET | `/api/peer/catalog/manifest?title=` | The manifest (`&all=1` from a private address: titles not in the catalog too) |
+| GET | `/api/peer/catalog/fingerprint?title=` | Private addresses only: 202 while it runs, then `{title, size, content, scheme}` for the catalog |
+| GET | `/api/peer/catalog/pieces?title=` | Private addresses only: the piece list of the last fingerprint (`pieces` scheme) |
 | GET | `/api/peer/catalog/chunk?title=&index=&offset=` | Used by the receiver |
 | GET | `/api/peer/catalog/icon?title=` | The title's `icon0.png` |
 | POST | `/api/peer/discover` | `{"hosts": [...]}` finds other consoles and lists what can be downloaded |
@@ -139,7 +139,7 @@ Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_UR
 - Experimental. Transfers are not encrypted; integrity comes from the signed catalog and the digests it pins.
 - IPv4 only. Consoles behind CGNAT can download from internet peers but cannot be reached from outside.
 - One manual share and one download at a time; more downloads wait in the queue. The catalog serves many titles at once.
-- The catalog is open to any device on the local network, without a code.
+- The catalog is open to anyone who reaches the console, without a code.
 - Patches and DLC of installed packages do not travel with `app.pkg`.
 - Manual sharing takes typed paths; there is no file picker.
 
