@@ -13,6 +13,7 @@ You need a PS5 running PeerShare on the same network, and Python 3.
 
 ```sh
 python3 tools/catalog/peershare_catalog.py titles            # what the consoles on the network offer
+python3 tools/catalog/peershare_catalog.py export -o all.json # every title ShadowMount+ loads, as catalog entries
 python3 tools/catalog/peershare_catalog.py propose PPSA01234 # computes the fingerprint and adds it to titles.json
 git checkout -b add-PPSA01234 && git commit -am "catalog: add PPSA01234" && gh pr create
 ```

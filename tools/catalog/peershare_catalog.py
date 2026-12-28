@@ -8,6 +8,9 @@ what consoles download. Nobody signs by hand.
   peershare_catalog.py titles             titles the consoles on this network offer
   peershare_catalog.py propose TITLE      hash a console's copy of TITLE and add it to catalog/titles.json;
                                           then commit it on a branch and open a pull request
+  peershare_catalog.py export [--host IP] [-o FILE]
+                                          every title ShadowMount+ loads on the consoles, as catalog
+                                          entries (title, version, size, content, name), JSON
   peershare_catalog.py revoke TITLE [--content PREFIX]
   peershare_catalog.py list
   peershare_catalog.py check              validate catalog/titles.json as consoles will (pull request check)
@@ -169,7 +172,7 @@ def manifest(host, title):
         if status == 200:
             return body
         total = body.get("total") or 1
-        print(f"\r  {host} hashing {title}: {100 * body.get('hashed', 0) // total}%", end="", flush=True)
+        print(f"\r  {host} hashing {title}: {100 * body.get('hashed', 0) // total}%", end="", flush=True, file=sys.stderr)
         time.sleep(2)
 
 
@@ -208,6 +211,32 @@ def cmd_propose(args):
     save_titles(titles)
     print(f"Added to {TITLES.relative_to(REPO)}. Commit it on a branch and open a pull request;")
     print("once it is merged, consoles pick it up within minutes.")
+
+
+def cmd_export(args):
+    hosts = [args.host] if args.host else lan_consoles()
+    if not hosts:
+        die("No PeerShare console found on this network")
+    entries, seen = [], set()
+    for h in hosts:
+        for item in catalog(h):
+            title = item["title"]
+            if (title, item["size"]) in seen:
+                continue
+            m = manifest(h, title)
+            print(file=sys.stderr)
+            for c in title_contents(m["entries"]):
+                if c["title"] == title:
+                    entries.append({"title": title, "version": item.get("version", ""), "size": c["size"],
+                                    "content": c["content"], "name": item.get("name", "")})
+                    seen.add((title, item["size"]))
+    entries.sort(key=lambda t: (t["title"], t["version"]))
+    text = json.dumps(entries, indent=2, ensure_ascii=False) + "\n"
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+        print(f"{len(entries)} title(s) written to {args.output}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
 
 
 def cmd_revoke(args):
@@ -267,6 +296,7 @@ def main():
     sub.add_parser("titles").set_defaults(fn=cmd_titles)
     s = sub.add_parser("propose"); s.add_argument("title"); s.add_argument("--host"); s.add_argument("--name")
     s.set_defaults(fn=cmd_propose)
+    s = sub.add_parser("export"); s.add_argument("--host"); s.add_argument("-o", "--output"); s.set_defaults(fn=cmd_export)
     s = sub.add_parser("revoke"); s.add_argument("title"); s.add_argument("--content"); s.set_defaults(fn=cmd_revoke)
     sub.add_parser("list").set_defaults(fn=cmd_list)
     sub.add_parser("check").set_defaults(fn=cmd_check)

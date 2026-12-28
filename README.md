@@ -1,3 +1,5 @@
+<p align="center"><img src="app/sce_sys/icon0.png" alt="PeerShare" width="160"></p>
+
 # PeerShare
 
 Direct transfer of games and homebrew between PS5 consoles, on the local network or over the internet through a tracker. It has its own ELF payload and a native fullscreen app.
