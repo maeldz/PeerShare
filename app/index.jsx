@@ -92,7 +92,7 @@ function App() {
   useEffect(() => { if (!boot) { refresh(); reloadMine(); } }, [boot, refresh, reloadMine]);
 
   // Progress comes from the payload: faster while something moves.
-  const moving = ['connecting', 'waiting', 'receiving', 'installing'].includes(status?.receive?.state);
+  const moving = ['connecting', 'waiting', 'verifying', 'receiving', 'installing'].includes(status?.receive?.state);
   useEffect(() => {
     if (boot) return undefined;
     const timer = setInterval(async () => {

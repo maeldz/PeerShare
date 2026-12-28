@@ -6,11 +6,11 @@ import {Button, Chip, Cover, Panel, ProgressBar, bytes, font} from './ui.jsx';
 import {translate, useI18n} from './i18n.jsx';
 
 const TONE = {
-  connecting: 'accent', waiting: 'accent', receiving: 'accent', installing: 'accent', paused: 'warn',
+  connecting: 'accent', waiting: 'accent', verifying: 'accent', receiving: 'accent', installing: 'accent', paused: 'warn',
   failed: 'bad', done: 'good', cancelled: 'warn',
 };
 const label = state => (state in TONE ? [translate(`downloads.${state}`), TONE[state]] : [state, null]);
-const running = state => ['connecting', 'waiting', 'receiving', 'installing'].includes(state);
+const running = state => ['connecting', 'waiting', 'verifying', 'receiving', 'installing'].includes(state);
 
 function useSpeed(receive) {
   const last = useRef(null);

@@ -29,8 +29,16 @@ bool PeerControl(const std::string &action, std::string *error);
 // reviewer: address of a LAN client asking with ?all=1; it also sees titles not in the catalog
 // (marked "approved":false) and may fetch their manifests, to propose them.
 PeerReply PeerCatalog(const std::string &reviewer = "");
-// 202 while the title's files are being hashed, then the manifest.
+// The title's manifest (202 while its files are listed).
 PeerReply PeerCatalogManifest(const std::string &title, const std::string &reviewer = "");
+// LAN only: works out the content value of a title (ps5pkg: header and container; otherwise
+// 4 MiB SHA-256 pieces), 202 while it runs, then {title,size,content,scheme}.
+PeerReply PeerCatalogFingerprint(const std::string &title, const std::string &client);
+// LAN only: the pieces document of the last fingerprint of a title, for catalog/pieces/<content>.json.
+PeerReply PeerCatalogPieces(const std::string &title, const std::string &client);
+// Fingerprints a file or folder outside the library (tests and the Linux tools).
+bool PeerFingerprintPath(const std::string &path, const std::string &title, std::string *content,
+                         std::string *scheme, std::string *doc, std::string *error);
 // `client` (the downloader's address) counts it as a peer of that title for the catalog's swarm numbers.
 PeerReply PeerCatalogChunk(const std::string &title, size_t index, uint64_t offset, const std::string &client = "");
 // Finds PeerShare consoles on the local subnet (and in extra_hosts) and lists the titles they serve,
@@ -47,7 +55,8 @@ void PeerResumeInterrupted();
 void PeerClearHistory();
 // Fetches a newer signed catalog from the project repository (discovery does too).
 void PeerSyncCatalog();
-// Base URL of the signed lists (<url><public key>.json); built in as CATALOG_URL. Empty: none fetched.
+// Base URL of the catalog folder: signed/<public key>.json and pieces/<content>.json are read under it;
+// built in as CATALOG_URL. Empty: none fetched.
 void PeerSetCatalogUrl(const std::string &url);
 // icon0.png of a title this console serves, for the catalog art.
 PeerReply PeerCatalogIcon(const std::string &title);

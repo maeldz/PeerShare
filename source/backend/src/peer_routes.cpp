@@ -57,6 +57,8 @@ void RegisterPeerRoutes(HttpServer *server,const Config &cfg) {
         if(!Number(r.Query("index"),&index)||!Number(r.Query("offset"),&offset))return HttpResponse::Error("Invalid chunk coordinates");
         return Reply(PeerCatalogChunk(r.Query("title"),index,offset,r.client));
     });
+    server->Route("GET","/api/peer/catalog/fingerprint",[](const HttpRequest &r){return Reply(PeerCatalogFingerprint(r.Query("title"),r.client));});
+    server->Route("GET","/api/peer/catalog/pieces",[](const HttpRequest &r){return Reply(PeerCatalogPieces(r.Query("title"),r.client));});
     server->Route("GET","/api/peer/catalog/icon",[](const HttpRequest &r){
         auto resp=Reply(PeerCatalogIcon(r.Query("title")));
         if(resp.status==200){resp.content_type="image/png";resp.extra_headers["Cache-Control"]="max-age=3600";}

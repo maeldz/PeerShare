@@ -16,7 +16,7 @@ make
 Output: `build/PeerShare.elf`.
 
 - `CATALOG_KEY`: public key of the [catalog](catalog/README.md) signing workflow; consoles accept only catalogs it signed. Without it, nothing is shared.
-- `CATALOG_URL`: where the signed catalog comes from (default: `catalog/signed/` in this repository on GitHub).
+- `CATALOG_URL`: the catalog folder the signed list (`signed/<key>.json`) and the piece lists (`pieces/<content>.json`) come from (default: `catalog/` in this repository on GitHub).
 - `TRACKER_URL`: tracker for peers on other networks.
 
 Changing `CATALOG_KEY` or `CATALOG_URL` needs a rebuild of `peer_transfer.o` (`make clean`).
@@ -68,13 +68,20 @@ Every PS5 running PeerShare automatically serves the titles in the [catalog](cat
 - Discovery: PeerShare probes port 7173 on every address of the local subnet (at most the /24), then asks the tracker for peers on other networks. Addresses can also be entered in the web page.
 - Titles this console already has (known to ShadowMount+, in `/data/homebrew` or installed in `/user/app`) are listed, marked as installed, and cannot be downloaded again.
 - Several consoles serving exactly the same files share the download: chunks come from all of them, and a source that fails is dropped.
-- The sender computes each file's SHA-256 the first time. Hashes are kept in `/data/PeerShare/hash-cache.tsv`, so a large image is read in full only once. The receiver verifies every file before using it.
+- Nobody hashes a title before sending or downloading it. The receiver checks every chunk against the catalog as it arrives (see [Verification](#verification)), so a download starts at once and a bad chunk is caught before it is written.
 - Destination: images and folders go to `/data/homebrew`, where ShadowMount+ mounts and installs them. Packages go to `/data/PeerShare/packages/<ID>.pkg` and PeerShare asks ShadowMount+ to install them (`POST /api/v1/packages/install`).
 - Nothing is overwritten: if the destination exists, the download is refused before it starts.
 
 ### Catalog
 
 With `CATALOG_KEY` in the build (the default), only titles in the catalog are listed, served and accepted: same ID, same size and exactly the same files. The receiver compares the files with the catalog entry before writing anything, so a fake game under a listed ID is refused. The catalog is `catalog/titles.json` in this repository: a merged pull request is all it takes, since a GitHub Actions workflow signs it on `main`. Consoles fetch the signed copy (`CATALOG_URL`), keep it in `/data/PeerShare/catalogs/`, and refresh it on every search and every 10 minutes. How to add a title: [catalog/README.md](catalog/README.md).
+
+### Verification
+
+A catalog entry's `content` pins the exact bytes of a title in one of two ways:
+
+- PS5 packages (`.pkg` with the `FIH` header): the SHA-256 of the 64 KiB header and the container at the end of the file (about 0.1% of it). The container already holds the SHA3-256 of every 64 KiB block of the image. The receiver fetches the header and container first (kept in `/data/PeerShare/verify/`), checks them against the entry, then checks each block as it arrives. Proposing a PS5 package reads only that part: seconds, even for 200 GB.
+- Anything else (images, folders, PS4 packages): each file is cut into 4 MiB pieces and the catalog keeps the SHA-256 of every piece in `catalog/pieces/<content>.json`. The receiver downloads that list (kept in `/data/PeerShare/pieces/`) and checks each piece as it arrives. Proposing reads the title once, with several threads, on the proposer's console only.
 
 ### Peers on other networks (tracker)
 
@@ -93,7 +100,7 @@ Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_UR
 ## What is shared
 
 - Sender: sends only titles the catalog lists. A title is an image, a package, or a folder with `sce_sys/param.json` (or `param.sfo`); a folder goes whole. Loose files that are not titles, and titles the catalog does not list, are skipped and counted in `skipped`. If nothing is left, sharing fails.
-- Receiver: before writing anything, refuses the whole transfer if a title's files do not match its catalog entry (same ID, same size, same SHA-256 of every file), or if a file belongs to no title.
+- Receiver: before writing anything, refuses the whole transfer if a title is not in the catalog with these files and sizes, or if a file belongs to no title. Then every chunk must match the catalog (piece digests or package block digests); a source that sends anything else is dropped.
 - ID proof: the receiver also checks that each received file identifies as the title the manifest announces. For `.exfat` it reads the `param.json` inside the image, for `.pkg` the header's content ID, for folders `param.json`/`param.sfo`. UFS/PFS images (`.ffpkg`, `.ffpfs`, `.ffpfsc`) can only be read mounted: ShadowMount+ checks their ID when it mounts them.
 
 ## API
@@ -109,7 +116,9 @@ Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_UR
 | GET | `/api/peer/chunk?code=&index=&offset=` | Used by the receiver |
 | POST | `/api/peer/quit` | Stops this PeerShare (called by a new version on start) |
 | GET | `/api/peer/catalog` | Titles this console serves (no code). `?all=1` from the LAN also lists titles not in the catalog, to propose them |
-| GET | `/api/peer/catalog/manifest?title=` | 202 while hashing, then the manifest (`&all=1` from the LAN: titles not in the catalog too) |
+| GET | `/api/peer/catalog/manifest?title=` | The manifest (`&all=1` from the LAN: titles not in the catalog too) |
+| GET | `/api/peer/catalog/fingerprint?title=` | LAN only: 202 while it runs, then `{title, size, content, scheme}` for the catalog |
+| GET | `/api/peer/catalog/pieces?title=` | LAN only: the piece list of the last fingerprint (`pieces` scheme) |
 | GET | `/api/peer/catalog/chunk?title=&index=&offset=` | Used by the receiver |
 | GET | `/api/peer/catalog/icon?title=` | The title's `icon0.png` |
 | POST | `/api/peer/discover` | `{"hosts": [...]}` finds other consoles and lists what can be downloaded |
@@ -119,7 +128,7 @@ Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_UR
 
 ## Limits
 
-- Experimental. Transfers are not encrypted; integrity comes from SHA-256 and the signed catalog.
+- Experimental. Transfers are not encrypted; integrity comes from the signed catalog and the digests it pins.
 - IPv4 only. Consoles behind CGNAT can download from internet peers but cannot be reached from outside.
 - One manual share and one download at a time; more downloads wait in the queue. The catalog serves many titles at once.
 - The catalog is open to any device on the local network, without a code.
@@ -130,13 +139,14 @@ Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_UR
 
 - `source/backend/src/peer_transfer.cpp`, `peer_routes.cpp`: transfer engine and routes.
 - `source/backend/src/signed_catalog.cpp`: verification of the signed catalog (Ed25519, Monocypher in `source/third_party/`).
+- `source/backend/src/content_scheme.cpp`, `digest.cpp`: the two content schemes (PS5 package digests, 4 MiB pieces), SHA-256 and SHA3-256.
 - `source/backend/src/path_guard.cpp`: path rules (kernel paths refused, free space check).
 - `source/backend/src/file_jobs_stubs.cpp`: upload and read hooks the HTTP server calls. They always report idle and refuse uploads, because PeerShare registers no upload routes.
 - `source/backend/src/ui_page.cpp`: single page embedded in the ELF.
 - `app/`: the native app.
 - `catalog/`: the catalog. `tools/catalog/peershare_catalog.py`: propose, revoke, check and (in the workflow) sign. `.github/workflows/catalog.yml`: signs it on `main`.
 - `tools/linux/`: Linux build (tracker and internet peers).
-- `tools/peer/peer.py`: command-line client for macOS (share and receive).
+- `tools/peer/peer.py`: command-line share and receive between computers (transfer protocol 1; consoles speak protocol 2 and only take catalog titles, so it does not talk to them).
 - `tests/`: native engine and protocol tests. `test_peer_transfer.sh` uses `/tmp` (mktemp) and needs Python's `cryptography`.
 
 ## License

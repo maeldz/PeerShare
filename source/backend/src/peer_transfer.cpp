@@ -1,5 +1,8 @@
-// C++20, peer_transfer.cpp — LAN title sharing by title ID, catalog, SHA-256 integrity and disk resume.
+// C++20, peer_transfer.cpp — title sharing by title ID, checked chunk by chunk against the signed catalog,
+// with disk resume.
 #include "peer_transfer.hpp"
+#include "content_scheme.hpp"
+#include "digest.hpp"
 #include "downloader_http.hpp"
 #include "file_manager.hpp"
 #include "json_value.hpp"
@@ -29,19 +32,13 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cstring>
 #include <vector>
-#ifdef __APPLE__
-#include <CommonCrypto/CommonDigest.h>
-#elif defined(PEER_OPENSSL)
-#include <openssl/evp.h>
-#else
-#include <mbedtls/sha256.h>
-#endif
 
 namespace prospero {
 namespace {
 constexpr size_t kChunk = 4 * 1024 * 1024, kMaxEntries = 20000, kManifestLimit = 8 * 1024 * 1024,
-                 kParamLimit = 1024 * 1024, kCatalogLimit = 1024 * 1024, kHashCacheLimit = 4 * 1024 * 1024;
+                 kParamLimit = 1024 * 1024, kCatalogLimit = 1024 * 1024, kPiecesLimit = 64 * 1024 * 1024;
 constexpr uint64_t kMaxSize = 1ULL << 50;
 constexpr int kPeerPort = 7173;
 using Clock = std::chrono::steady_clock;
@@ -51,38 +48,15 @@ struct Fd {
     ~Fd() { close(value); }
     Fd(const Fd &) = delete;
 };
-struct Hash {
-#ifdef __APPLE__
-    CC_SHA256_CTX ctx;
-    Hash() { CC_SHA256_Init(&ctx); }
-    void Add(const void *p, size_t n) { CC_SHA256_Update(&ctx, p, static_cast<CC_LONG>(n)); }
-    std::string Finish() { unsigned char d[32]; CC_SHA256_Final(d,&ctx); return Hex(d); }
-#elif defined(PEER_OPENSSL)
-    // Linux build: distribution mbedtls packages differ in API, OpenSSL's EVP does not.
-    EVP_MD_CTX *ctx;
-    Hash() : ctx(EVP_MD_CTX_new()) { if(!ctx||EVP_DigestInit_ex(ctx,EVP_sha256(),nullptr)!=1) throw std::runtime_error("SHA-256 init failed"); }
-    ~Hash() { EVP_MD_CTX_free(ctx); }
-    Hash(const Hash &)=delete;
-    void Add(const void *p, size_t n) { if(EVP_DigestUpdate(ctx,p,n)!=1) throw std::runtime_error("SHA-256 failed"); }
-    std::string Finish() { unsigned char d[32]; unsigned n=0; if(EVP_DigestFinal_ex(ctx,d,&n)!=1||n!=32) throw std::runtime_error("SHA-256 failed"); return Hex(d); }
-#else
-    mbedtls_sha256_context ctx;
-    Hash() { mbedtls_sha256_init(&ctx); if (mbedtls_sha256_starts(&ctx,0)) throw std::runtime_error("SHA-256 init failed"); }
-    ~Hash() { mbedtls_sha256_free(&ctx); }
-    void Add(const void *p, size_t n) { if(mbedtls_sha256_update(&ctx,static_cast<const unsigned char *>(p),n)) throw std::runtime_error("SHA-256 failed"); }
-    std::string Finish() { unsigned char d[32]; if(mbedtls_sha256_finish(&ctx,d)) throw std::runtime_error("SHA-256 failed"); return Hex(d); }
-#endif
-    static std::string Hex(const unsigned char *d) { std::string s; for(int i=0;i<32;i++) { s+="0123456789abcdef"[d[i]>>4]; s+="0123456789abcdef"[d[i]&15]; } return s; }
-};
 // title: the title ID this entry belongs to; empty for a plain folder that only holds titles.
-struct Entry { std::string path, hash, title; uint64_t size = 0; bool dir = false; int64_t mtime = 0; };
+struct Entry { std::string path, title; uint64_t size = 0; bool dir = false; int64_t mtime = 0; };
 struct Share {
     std::string state="preparing", error, code, id, base, manifest, current, path;
     // Catalog shares may send the root under another name (an installed app.pkg goes out as <ID>.pkg).
     std::string root_name, alias;
     std::map<std::string,std::string> known; // absolute path -> title ID, as ShadowMount+ identified it
     std::vector<Entry> entries;
-    uint64_t total=0, hashed=0, expected=0;
+    uint64_t total=0, expected=0;
     int64_t mtime=0;
     std::vector<std::string> titles;
     size_t included=0, skipped=0;
@@ -100,8 +74,8 @@ struct Receive {
     bool running=true, cancel=false;
     std::string name;    // display name, for the download list
     std::string staging; // Prospero-<id> folder inside `folder` while files arrive
-    // Other consoles serving the same title. Those whose file list matches the first one's exactly
-    // (paths, sizes, SHA-256) share the chunks; the rest are left out.
+    // Other consoles serving the same title. Those whose file list (paths and sizes) matches the first
+    // one's share the chunks; every chunk is checked, so one sending other bytes drops out.
     std::vector<std::string> extra_hosts;
     struct Source { std::string host; int port=kPeerPort; uint64_t bytes=0; std::string state="checking", error; };
     std::vector<Source> sources; // guarded by mu
@@ -109,7 +83,6 @@ struct Receive {
 // kind: "image", "folder" or "pkg". path is absolute; alias is the name it is sent and installed under.
 struct CatalogItem { std::string id, name, path, alias, kind, version; bool dir=false; uint64_t size=0; int64_t mtime=0; };
 struct KnownTitle { std::string id, name, path, type, version; };
-struct CachedHash { uint64_t size=0; int64_t mtime=0; std::string hash; };
 std::mutex mu;
 std::shared_ptr<Share> share;
 std::shared_ptr<Receive> receive;
@@ -129,8 +102,7 @@ size_t PeersOf(const std::string &title) {
 }
 bool interrupted=false; // the saved download was still running when this payload last stopped
 std::map<std::string,std::shared_ptr<Share>> catalog;
-std::map<std::string,CachedHash> hash_cache;
-std::string state_dir, state_path, library_dir, apps_dir, hash_cache_path;
+std::string state_dir, state_path, library_dir, apps_dir;
 std::string shadowmount_url="http://127.0.0.1:10101";
 // Rendezvous for peers on other networks: they announce there, and discovery asks it. Empty: LAN only.
 #ifdef PEER_TRACKER_URL
@@ -138,7 +110,8 @@ std::string tracker_url=PEER_TRACKER_URL;
 #else
 std::string tracker_url;
 #endif
-// Where the signed catalog is published: <url><public key>.json, one per trusted key.
+// The catalog folder of the repository: <url>signed/<public key>.json, one per trusted key, and
+// <url>pieces/<content>.json, the piece digests of the titles that need them.
 #ifdef PEER_CATALOG_URL
 std::string catalog_url=PEER_CATALOG_URL;
 #else
@@ -266,33 +239,6 @@ bool PeerHost(const std::string &host) {
     if(host!=std::to_string(a)+"."+std::to_string(b)+"."+std::to_string(c)+"."+std::to_string(d)) return false;
     return a!=0 && a!=127 && !(a==169&&b==254) && !(a==100&&b>=64&&b<=127) && a<224;
 }
-std::string FileHash(int fd,const std::function<bool()> &stop,const std::function<void(size_t)> &progress={}) {
-    Require(lseek(fd,0,SEEK_SET)>=0,"File is not seekable"); Hash hash; std::vector<char> buf(256*1024);
-    for(;;) { Require(!stop(),"Paused"); ssize_t n=read(fd,buf.data(),buf.size()); if(n<0 && errno==EINTR) continue;
-        Require(n>=0,"File read failed"); if(!n) break; hash.Add(buf.data(),n); if(progress) progress(n); }
-    return hash.Finish();
-}
-// Hashes of served files, keyed by path and checked against size and mtime, so a large image is hashed
-// once rather than after every restart. A receiver still verifies every byte against the hash.
-std::string HashCacheBody() {
-    std::string body;
-    for(const auto &[path,c]:hash_cache) body+=c.hash+"\t"+std::to_string(c.size)+"\t"+std::to_string(c.mtime)+"\t"+path+"\n";
-    return body;
-}
-void LoadHashCache() {
-    hash_cache.clear();
-    int fd=open(hash_cache_path.c_str(),O_RDONLY|O_NOFOLLOW); if(fd<0) return;
-    Fd file(fd); std::string body;
-    try { body=ReadSmall(file.value,kHashCacheLimit); } catch(...) { return; }
-    size_t start=0;
-    while(start<body.size()) {
-        size_t end=body.find('\n',start); if(end==std::string::npos) end=body.size();
-        auto line=body.substr(start,end-start); start=end+1;
-        size_t a=line.find('\t'), b=a==std::string::npos?a:line.find('\t',a+1), c=b==std::string::npos?b:line.find('\t',b+1);
-        if(c==std::string::npos||!Hex(line.substr(0,a),64)) continue;
-        try { hash_cache[line.substr(c+1)]={std::stoull(line.substr(a+1,b-a-1)),std::stoll(line.substr(b+1,c-b-1)),line.substr(0,a)}; } catch(...) {}
-    }
-}
 std::string LibraryDir() { std::lock_guard<std::mutex> lock(mu); return library_dir; }
 // Whether the signed catalog lists a title under this ID (any version). Without a catalog key in
 // the build there is no catalog, and nothing is shared.
@@ -300,41 +246,27 @@ bool Listed(const std::string &id) {
     auto approvals=SignedCatalogApprovals();
     return std::any_of(approvals.begin(),approvals.end(),[&](const Approval &a){return a.title==id;});
 }
-// A title's content whatever its top-level name: every file and folder under its root (paths relative
-// to the root, sizes, SHA-256), sorted, after the root's file type. Catalog entries pin this value.
-struct TitleContent { std::string title, content; uint64_t size=0; };
-std::vector<TitleContent> TitleContents(const std::vector<Entry> &entries) {
+// The top-level entry of every title in a transfer.
+std::vector<size_t> TitleRoots(const std::vector<Entry> &entries) {
     std::map<std::string,size_t> at; for(size_t i=0;i<entries.size();i++) at[entries[i].path]=i;
-    std::vector<TitleContent> out;
-    for(const auto &root:entries) {
-        if(root.title.empty()) continue;
-        auto slash=root.path.rfind('/');
-        if(slash!=std::string::npos) { auto p=at.find(root.path.substr(0,slash)); if(p!=at.end()&&!entries[p->second].title.empty()) continue; }
-        std::vector<std::string> lines; uint64_t size=0;
-        for(const auto &e:entries) {
-            std::string rel;
-            if(e.path==root.path) rel="";
-            else if(e.path.size()>root.path.size()+1&&e.path.starts_with(root.path)&&e.path[root.path.size()]=='/') rel=e.path.substr(root.path.size()+1);
-            else continue;
-            lines.push_back(rel+'\0'+std::to_string(e.size)+'\0'+(e.dir?"d":e.hash)+'\n'); size+=e.size;
-        }
-        std::sort(lines.begin(),lines.end());
-        std::string type="dir";
-        if(!root.dir) { auto leaf=Lower(Leaf(root.path)); auto dot=leaf.rfind('.'); type=dot==std::string::npos?"":leaf.substr(dot+1); }
-        Hash hash; auto head=std::string("peershare-content-1")+'\0'+type+'\n'; hash.Add(head.data(),head.size());
-        for(const auto &l:lines) hash.Add(l.data(),l.size());
-        out.push_back({root.title,hash.Finish(),size});
+    std::vector<size_t> out;
+    for(size_t i=0;i<entries.size();i++) {
+        const auto &e=entries[i]; if(e.title.empty()) continue;
+        auto slash=e.path.rfind('/');
+        if(slash!=std::string::npos) { auto p=at.find(e.path.substr(0,slash)); if(p!=at.end()&&!entries[p->second].title.empty()) continue; }
+        out.push_back(i);
     }
     return out;
 }
-// Every title in a transfer must match a catalog entry exactly: same ID,
-// same content, same size. Checked before anything is written.
-void RequireApproved(const std::vector<Entry> &entries) {
-    auto approvals=SignedCatalogApprovals();
-    for(const auto &t:TitleContents(entries)) {
-        bool ok=std::any_of(approvals.begin(),approvals.end(),[&](const Approval &a){return a.title==t.title&&a.content==t.content&&a.size==t.size;});
-        if(!ok) throw std::runtime_error("Transfer refused: these files of "+t.title+" are not in the catalog");
+// Entries of the title rooted at entries[root], with their paths relative to the root ("" for the root).
+std::vector<std::pair<size_t,std::string>> UnderRoot(const std::vector<Entry> &entries,size_t root) {
+    const auto &top=entries[root].path; std::vector<std::pair<size_t,std::string>> out;
+    for(size_t i=0;i<entries.size();i++) {
+        const auto &p=entries[i].path;
+        if(p==top) out.emplace_back(i,"");
+        else if(p.size()>top.size()+1&&p.starts_with(top)&&p[top.size()]=='/') out.emplace_back(i,p.substr(top.size()+1));
     }
+    return out;
 }
 // The catalog entry a title of this size falls under.
 const Approval *ApprovalFor(const std::vector<Approval> &approvals,const std::string &title,uint64_t size) {
@@ -482,23 +414,14 @@ void Walk(const std::shared_ptr<Share> &s,int parent,const std::string &name,con
             s->included++; s->titles.push_back(id); entry.title=id;
         }
         { std::lock_guard<std::mutex> lock(mu); s->current=relative; }
-        const auto &full=disk;
-        { std::lock_guard<std::mutex> lock(mu); auto c=hash_cache.find(full);
-          if(c!=hash_cache.end()&&c->second.size==static_cast<uint64_t>(before.st_size)&&c->second.mtime==before.st_mtime) { entry.hash=c->second.hash; s->hashed+=before.st_size; } }
-        if(entry.hash.empty()) {
-            entry.hash=FileHash(fd.value,[s]{return s->stop.load();},[s](size_t n){std::lock_guard<std::mutex> lock(mu);s->hashed+=n;});
-            std::lock_guard<std::mutex> lock(mu); hash_cache[full]={static_cast<uint64_t>(before.st_size),before.st_mtime,entry.hash};
-            try { if(!hash_cache_path.empty()) WriteFileAtomic(hash_cache_path,HashCacheBody()); } catch(...) {}
-        }
-        struct stat after{}; Require(fstat(fd.value,&after)==0 && before.st_size==after.st_size && before.st_mtime==after.st_mtime,"Source changed while hashing");
-        entry.size=after.st_size; entry.mtime=after.st_mtime;
+        entry.size=before.st_size; entry.mtime=before.st_mtime;
         Require(s->total<=kMaxSize-entry.size,"Selection too large"); s->total+=entry.size; s->entries.push_back(entry);
     }
 }
 std::string Manifest(const Share &s) {
     std::vector<std::string> items;
-    for(const auto &e:s.entries) items.push_back(JsonWriter().Str("path",e.path).Bool("dir",e.dir).Int("size",e.size).Str("sha256",e.hash).Str("title",e.title).Done());
-    auto body=JsonWriter().Int("protocol",1).Str("id",s.id).Int("chunk_size",kChunk).Int("total",s.total).Raw("entries",JsonWriter::Array(items)).Done();
+    for(const auto &e:s.entries) items.push_back(JsonWriter().Str("path",e.path).Bool("dir",e.dir).Int("size",e.size).Str("title",e.title).Done());
+    auto body=JsonWriter().Int("protocol",2).Str("id",s.id).Int("chunk_size",kChunk).Int("total",s.total).Raw("entries",JsonWriter::Array(items)).Done();
     Require(body.size()<=kManifestLimit,"Selection manifest too large"); return body;
 }
 struct PrepareJob { std::shared_ptr<Share> share; std::string path, alias, title; };
@@ -552,7 +475,7 @@ std::string ManifestUrl(const Receive &r) { return r.title.empty()?"/api/peer/ma
 std::string ChunkUrl(const Receive &r,size_t index,uint64_t offset) {
     return (r.title.empty()?"/api/peer/chunk?code="+r.code:"/api/peer/catalog/chunk?title="+r.title)+"&index="+std::to_string(index)+"&offset="+std::to_string(offset);
 }
-// A 202 for the manifest means the sender is still hashing the title: wait for it without giving up.
+// A 202 for the manifest means the sender is still listing the title's files: wait for it.
 // Chunk bytes are counted in r->inflight as they arrive; on success the caller moves them into `done`
 // (under mu, with the matching subtraction), on failure they are taken back here.
 std::string FetchFrom(const std::shared_ptr<Receive> &r,const std::string &host,int port,const std::string &path,size_t limit,bool manifest=false,int attempts=3) {
@@ -578,24 +501,24 @@ std::string FetchFrom(const std::shared_ptr<Receive> &r,const std::string &host,
 std::string Fetch(const std::shared_ptr<Receive> &r,const std::string &path,size_t limit,bool manifest=false) {
     return FetchFrom(r,r->host,r->port,path,limit,manifest);
 }
-// What two consoles must agree on to share chunks: every path, size and SHA-256. Also names the
-// staging folder, so a download resumes whichever console it continues from.
+// What two consoles must agree on to share chunks: every path and size (the bytes are checked chunk by
+// chunk). Also names the staging folder, so a download resumes whichever console it continues from.
 std::string ContentKey(const std::vector<Entry> &entries) {
-    Hash hash;
-    for(const auto &e:entries) { auto line=e.path+'\0'+std::to_string(e.size)+'\0'+(e.dir?"d":e.hash)+'\n'; hash.Add(line.data(),line.size()); }
-    return hash.Finish().substr(0,32);
+    Sha256 hash;
+    for(const auto &e:entries) { auto line=e.path+'\0'+std::to_string(e.size)+'\0'+(e.dir?"d":"f")+'\n'; hash.Add(line.data(),line.size()); }
+    return hash.FinishHex().substr(0,32);
 }
 std::vector<Entry> ParseManifest(const std::string &body,std::string *id,uint64_t *total) {
-    JsonValue json; Require(JsonValue::Parse(body,&json)&&json.GetInt("protocol")==1&&json.GetInt("chunk_size")==kChunk,"Unsupported transfer protocol");
+    JsonValue json; Require(JsonValue::Parse(body,&json)&&json.GetInt("protocol")==2&&json.GetInt("chunk_size")==kChunk,"Unsupported transfer protocol");
     *id=json.GetString("id"); Require(Hex(*id,32),"Invalid share identity");
     const auto &list=json.Get("entries"); Require(list.IsArray()&&!list.items().empty()&&list.items().size()<=kMaxEntries,"Invalid file list");
     std::vector<Entry> entries; std::set<std::string> paths, files; *total=0;
     for(const auto &item:list.items()) {
-        Entry e; e.path=item.GetString("path"); e.dir=item.GetBool("dir"); e.hash=item.GetString("sha256"); e.title=item.GetString("title"); auto size=item.GetNumber("size",-1);
+        Entry e; e.path=item.GetString("path"); e.dir=item.GetBool("dir"); e.title=item.GetString("title"); auto size=item.GetNumber("size",-1);
         Require(Relative(e.path)&&item.Get("dir").IsBool()&&size>=0&&size<=kMaxSize&&std::floor(size)==size,"Invalid file metadata");
         auto folded=Lower(e.path);
         Require(paths.insert(folded).second,"Duplicate or case-colliding paths");
-        e.size=static_cast<uint64_t>(size); Require(e.dir?e.size==0:Hex(e.hash,64),"Invalid file digest");
+        e.size=static_cast<uint64_t>(size); Require(!e.dir||e.size==0,"Invalid folder size");
         if(!e.dir) files.insert(folded);
         Require(*total<=kMaxSize-e.size,"Transfer too large"); *total+=e.size; entries.push_back(e);
     }
@@ -658,27 +581,192 @@ void InstallPackage(const std::string &path) {
         throw std::runtime_error("Saved "+path+", but ShadowMount+ refused to install it: "+j.GetString("error","HTTP "+std::to_string(response.status)));
     }
 }
-// Which 4 MiB chunks of a partial file are already written: <part>.map, one byte per chunk. A partial
-// from before chunk maps was written in order, so its whole chunks count as done.
+// ---- Verification. Nobody hashes a title before sending it: the receiver gets what the catalog pins
+// for it (the piece digests from the repository, or a PS5 package's own header and container) and
+// checks every chunk as it arrives.
+struct Verifier {
+    bool pkg=false;
+    std::map<size_t,std::string> pieces;  // pieces scheme: entry index -> raw 32-byte piece digests
+    Ps5PkgLayout layout;                  // ps5pkg: the single file's layout, header and container
+    std::string header;
+    uint64_t digests=0;
+    std::shared_ptr<Fd> container;
+};
+struct Verification { std::vector<Verifier> titles; std::map<size_t,size_t> of; }; // entry index -> titles[]
+std::string CatalogUrl() { std::lock_guard<std::mutex> lock(mu); return catalog_url; }
+std::string StateDir() { std::lock_guard<std::mutex> lock(mu); return state_dir; }
+bool ReadFull(int fd,void *p,size_t n,uint64_t at) {
+    auto *b=static_cast<char *>(p); size_t got=0;
+    while(got<n) { ssize_t k=pread(fd,b+got,n-got,at+got); if(k<0&&errno==EINTR) continue; if(k<=0) return false; got+=k; }
+    return true;
+}
+std::string ReadFileIfAny(const std::string &path,size_t limit) {
+    int raw=open(path.c_str(),O_RDONLY|O_NOFOLLOW); if(raw<0) return "";
+    Fd fd(raw); try { return ReadSmall(fd.value,limit); } catch(...) { return ""; }
+}
+std::string StateSubdir(const std::string &name) {
+    auto d=StateDir()+"/"+name;
+    if(mkdir(d.c_str(),0700)!=0&&errno!=EEXIST) throw std::runtime_error("Could not create "+d);
+    return d;
+}
+// A catalog entry's piece digests: from state_dir/pieces, else from the repository (then kept).
+bool PiecesFor(const std::shared_ptr<Receive> &r,const Approval &a,PiecesDoc *doc,std::string *error) {
+    auto cache=StateDir()+"/pieces/"+a.content+".json";
+    auto body=ReadFileIfAny(cache,kPiecesLimit);
+    if(!body.empty()&&ParsePiecesDoc(body,doc,error)&&PiecesContent(*doc)==a.content) return true;
+    auto url=CatalogUrl(); if(url.empty()) { *error="This build has no catalog address"; return false; }
+    body.clear(); DlResponse response;
+    bool ok=DlStream(url+"pieces/"+a.content+".json",{},[&](const unsigned char *p,size_t n){
+        if(body.size()+n>kPiecesLimit) return false; body.append(reinterpret_cast<const char *>(p),n); return true;
+    },[r]{return r->stop.load();},&response,true);
+    Require(!r->stop,"Paused");
+    if(!ok||response.status!=200) { *error="Could not get the catalog's piece list"; return false; }
+    if(!ParsePiecesDoc(body,doc,error)||PiecesContent(*doc)!=a.content) { *error="The catalog's piece list is damaged"; return false; }
+    try { StateSubdir("pieces"); WriteFileAtomic(cache,body); } catch(...) {}
+    return true;
+}
+// SHA-256 of the ps5pkg content: the scheme's head, the 64 KiB header and the container read from fd.
+std::string PkgContentFrom(int fd,uint64_t at,uint64_t length,const std::string &header,std::string *head,const std::function<bool()> &stop,std::atomic<uint64_t> *progress=nullptr) {
+    Sha256 h; auto prefix=Ps5PkgContentHead(); h.Add(prefix.data(),prefix.size()); h.Add(header.data(),header.size());
+    std::string buf;
+    for(uint64_t done=0;done<length;) {
+        Require(!stop(),"Paused");
+        buf.resize(std::min<uint64_t>(kChunk,length-done)); Require(ReadFull(fd,buf.data(),buf.size(),at+done),"Could not read the package's container");
+        if(head&&head->size()<1024*1024) head->append(buf,0,std::min<size_t>(buf.size(),1024*1024-head->size()));
+        h.Add(buf.data(),buf.size()); done+=buf.size(); if(progress) *progress+=buf.size();
+    }
+    return h.FinishHex();
+}
+bool UsePkg(Verifier *v,const Ps5PkgLayout &layout,const std::string &header,const std::string &head,uint64_t length,std::shared_ptr<Fd> fd) {
+    uint64_t digests=0; if(!Ps5PkgDigests(head,length,layout.blocks,&digests)) return false;
+    v->pkg=true; v->layout=layout; v->header=header; v->digests=digests; v->container=std::move(fd); return true;
+}
+// A PS5 package: its header and container (about 0.1% of the file) are fetched first and must hash to
+// a catalog entry's content; they then vouch for every 64 KiB block of the image.
+bool PkgVerifier(const std::shared_ptr<Receive> &r,size_t index,const Entry &e,const std::vector<Approval> &candidates,Verifier *v) {
+    if(e.dir||!PkgName(Leaf(e.path))||e.size<=kPkgBlock) return false;
+    auto first=FetchFrom(r,r->host,r->port,ChunkUrl(*r,index,0),kChunk,true);
+    Require(first.size()==std::min<uint64_t>(kChunk,e.size),"Incomplete transfer chunk");
+    auto header=first.substr(0,kPkgBlock); Ps5PkgLayout layout;
+    if(!Ps5PkgParse(header,e.size,&layout)) return false;
+    auto dir=StateSubdir("verify"); uint64_t length=e.size-layout.container; auto stop=[r]{return r->stop.load();};
+    // A container kept from an earlier attempt is checked again and reused.
+    for(const auto &a:candidates) {
+        int raw=open((dir+"/"+a.content+".cnt").c_str(),O_RDONLY|O_NOFOLLOW); if(raw<0) continue;
+        auto fd=std::make_shared<Fd>(raw); std::string head;
+        if(PkgContentFrom(fd->value,0,length,header,&head,stop)==a.content&&UsePkg(v,layout,header,head,length,fd)) return true;
+    }
+    auto temp=dir+"/incoming-"+RandomCode()+".cnt"; std::string content;
+    try {
+        Fd out(open(temp.c_str(),O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW,0600));
+        for(uint64_t done=0;done<length;) {
+            auto part=FetchFrom(r,r->host,r->port,ChunkUrl(*r,index,layout.container+done),kChunk,true);
+            Require(!part.empty()&&part.size()<=length-done,"Incomplete transfer chunk");
+            WriteAll(out.value,part.data(),part.size()); done+=part.size();
+        }
+        Require(fsync(out.value)==0,"Could not save the package's container");
+        content=PkgContentFrom(out.value,0,length,header,nullptr,stop);
+    } catch(...) { (void)unlink(temp.c_str()); throw; }
+    for(const auto &a:candidates) {
+        if(content!=a.content) continue;
+        auto path=dir+"/"+a.content+".cnt";
+        Require(rename(temp.c_str(),path.c_str())==0,"Could not keep the package's container");
+        auto fd=std::make_shared<Fd>(open(path.c_str(),O_RDONLY|O_NOFOLLOW)); std::string head;
+        PkgContentFrom(fd->value,0,std::min<uint64_t>(length,1024*1024),header,&head,stop);
+        if(UsePkg(v,layout,header,head,length,fd)) return true;
+        throw std::runtime_error("The package's container has no block digests");
+    }
+    (void)unlink(temp.c_str());
+    throw std::runtime_error("Transfer refused: the files of "+e.title+" do not match the catalog");
+}
+// Finds the catalog entry of every title in the transfer and what checks its chunks. Throws before
+// anything is written when a title is not in the catalog or its files differ from the entry.
+Verification PrepareVerification(const std::shared_ptr<Receive> &r,const std::vector<Entry> &entries) {
+    auto approvals=SignedCatalogApprovals(); Verification out;
+    for(size_t root:TitleRoots(entries)) {
+        const auto &top=entries[root]; auto under=UnderRoot(entries,root);
+        uint64_t size=0; for(const auto &[i,rel]:under) size+=entries[i].size;
+        std::vector<Approval> candidates; for(const auto &a:approvals) if(a.title==top.title&&a.size==size) candidates.push_back(a);
+        if(candidates.empty()) throw std::runtime_error("Transfer refused: these files of "+top.title+" are not in the catalog");
+        // A piece list first: only a PS5 package has none, and only then is its header fetched.
+        std::string type=ContentType(Leaf(top.path),top.dir), error; bool matched=false;
+        for(const auto &a:candidates) {
+            PiecesDoc doc; if(!PiecesFor(r,a,&doc,&error)) continue;
+            if(doc.type!=type||doc.files.size()!=under.size()) continue;
+            std::map<std::string,const PieceFile *> by_path; for(const auto &f:doc.files) by_path[f.path]=&f;
+            Verifier pv; bool same=true;
+            for(const auto &[i,rel]:under) {
+                auto it=by_path.find(rel);
+                if(it==by_path.end()||it->second->dir!=entries[i].dir||it->second->size!=entries[i].size) { same=false; break; }
+                if(!entries[i].dir) pv.pieces[i]=it->second->pieces;
+            }
+            if(!same) continue;
+            for(const auto &[i,rel]:under) if(!entries[i].dir) out.of[i]=out.titles.size();
+            out.titles.push_back(std::move(pv)); matched=true; break;
+        }
+        if(matched) continue;
+        Verifier v;
+        if(PkgVerifier(r,root,top,candidates,&v)) { out.of[root]=out.titles.size(); out.titles.push_back(std::move(v)); continue; }
+        throw std::runtime_error(error.empty()?"Transfer refused: the files of "+top.title+" do not match the catalog":error+" for "+top.title+"; resume to retry");
+    }
+    return out;
+}
+// Whether a chunk of entries[index] at `offset` holds exactly the bytes the catalog pins.
+bool CheckChunk(const Verification &v,size_t index,uint64_t offset,const std::string &data) {
+    auto it=v.of.find(index); if(it==v.of.end()||data.empty()) return false;
+    const auto &t=v.titles[it->second];
+    if(!t.pkg) {
+        const auto &p=t.pieces.at(index); uint64_t k=offset/kPieceSize;
+        if(offset%kPieceSize||data.size()>kPieceSize||(k+1)*32>p.size()) return false;
+        unsigned char d[32]; Sha256Of(data.data(),data.size(),d); return std::memcmp(d,p.data()+k*32,32)==0;
+    }
+    if(offset%kPkgBlock) return false;
+    std::string want;
+    for(uint64_t at=0;at<data.size();at+=kPkgBlock) {
+        uint64_t pos=offset+at, n=std::min<uint64_t>(kPkgBlock,data.size()-at);
+        if(pos<kPkgBlock) { if(n!=kPkgBlock||std::memcmp(data.data()+at,t.header.data(),n)!=0) return false; }
+        else if(pos<t.layout.container) {
+            unsigned char d[32], stored[32]; if(n!=kPkgBlock) return false;
+            if(!ReadFull(t.container->value,stored,32,t.digests+32*((pos-kPkgBlock)/kPkgBlock))) return false;
+            Sha3_256(data.data()+at,n,d);
+            for(int b=0;b<32;b++) if(d[b]!=stored[31-b]) return false;
+        } else {
+            want.resize(n); if(!ReadFull(t.container->value,want.data(),n,pos-t.layout.container)) return false;
+            if(std::memcmp(data.data()+at,want.data(),n)!=0) return false;
+        }
+    }
+    return true;
+}
+bool VerifyFile(const std::shared_ptr<Receive> &r,int fd,const Verification &v,size_t index,uint64_t size) {
+    std::string buf;
+    for(uint64_t at=0;at<size;at+=kChunk) {
+        Require(!r->stop,"Paused"); buf.resize(std::min<uint64_t>(kChunk,size-at));
+        if(!ReadFull(fd,buf.data(),buf.size(),at)||!CheckChunk(v,index,at,buf)) return false;
+    }
+    return true;
+}
+// Which 4 MiB chunks of a partial file are written and verified: <part>.map, one byte per chunk ('v').
+// Maps from builds that verified whole files at the end ('1') are not trusted: those chunks come again.
 std::vector<char> LoadChunkMap(int root,const std::string &part,const Entry &e,uint64_t partial_size) {
     size_t chunks=e.size?static_cast<size_t>((e.size+kChunk-1)/kChunk):0; std::vector<char> map(chunks,0);
     struct stat st{};
     if(AtError(fstatat(root,(part+".map").c_str(),&st,AT_SYMLINK_NOFOLLOW))==0) {
         Fd fd(OpenAtChecked(root,part+".map",O_RDONLY|O_NOFOLLOW)); auto bytes=ReadSmall(fd.value,chunks+1);
-        if(bytes.size()==chunks) { for(size_t k=0;k<chunks;k++) map[k]=bytes[k]=='1'; return map; }
+        if(bytes.size()==chunks) { for(size_t k=0;k<chunks;k++) map[k]=bytes[k]=='v'; return map; }
     }
-    for(size_t k=0;k<chunks;k++) map[k]=std::min<uint64_t>(e.size,(k+1)*kChunk)<=partial_size;
+    (void)partial_size;
     return map;
 }
 uint64_t DoneBytes(const Entry &e,const std::vector<char> &map) {
     uint64_t done=0; for(size_t k=0;k<map.size();k++) if(map[k]) done+=std::min<uint64_t>(kChunk,e.size-k*kChunk); return done;
 }
-// Downloads the missing chunks of one file with a few connections per source, each chunk written at
-// its own offset. A source that fails is dropped and its chunk goes back to the others.
-void ReceiveChunks(const std::shared_ptr<Receive> &r,int root,const std::string &part,int fd,size_t index,const Entry &e,uint64_t partial_size) {
+// Downloads the missing chunks of one file with a few connections per source, each chunk checked and
+// written at its own offset. A source that fails or sends other bytes is dropped and its chunk goes
+// back to the others.
+void ReceiveChunks(const std::shared_ptr<Receive> &r,int root,const std::string &part,int fd,size_t index,const Entry &e,uint64_t partial_size,const Verification &v) {
     auto map=LoadChunkMap(root,part,e,partial_size);
     Fd mapfd(OpenAtChecked(root,part+".map",O_RDWR|O_CREAT|O_NOFOLLOW,0600));
-    { std::string bytes(map.size(),'0'); for(size_t k=0;k<map.size();k++) if(map[k]) bytes[k]='1';
+    { std::string bytes(map.size(),'0'); for(size_t k=0;k<map.size();k++) if(map[k]) bytes[k]='v';
       Require(pwrite(mapfd.value,bytes.data(),bytes.size(),0)==static_cast<ssize_t>(bytes.size()),"Could not save chunk map"); }
     std::deque<size_t> todo; for(size_t k=0;k<map.size();k++) if(!map[k]) todo.push_back(k);
     { std::lock_guard<std::mutex> lock(mu); r->done+=DoneBytes(e,map); }
@@ -706,10 +794,11 @@ void ReceiveChunks(const std::shared_ptr<Receive> &r,int root,const std::string 
             try {
                 auto chunk=FetchFrom(r,host,port,ChunkUrl(*r,index,offset),kChunk);
                 if(chunk.size()!=want) { r->inflight-=chunk.size(); throw std::runtime_error("Incomplete transfer chunk"); }
+                if(!CheckChunk(v,index,offset,chunk)) { r->inflight-=chunk.size(); throw std::runtime_error("Sent data that does not match the catalog"); }
                 size_t put=0;
                 while(put<chunk.size()) { ssize_t n=pwrite(fd,chunk.data()+put,chunk.size()-put,offset+put); if(n<0&&errno==EINTR) continue;
                     if(n<=0) { r->inflight-=chunk.size(); std::lock_guard<std::mutex> lock(qm); fatal="Could not write destination (space or device error)"; return; } put+=n; }
-                char one='1'; if(pwrite(mapfd.value,&one,1,k)!=1) { r->inflight-=chunk.size(); std::lock_guard<std::mutex> lock(qm); fatal="Could not save chunk map"; return; }
+                char one='v'; if(pwrite(mapfd.value,&one,1,k)!=1) { r->inflight-=chunk.size(); std::lock_guard<std::mutex> lock(qm); fatal="Could not save chunk map"; return; }
                 std::lock_guard<std::mutex> lock(mu); r->done+=chunk.size(); r->inflight-=chunk.size(); r->sources[s].bytes+=chunk.size();
             } catch(const std::exception &ex) {
                 { std::lock_guard<std::mutex> lock(qm); todo.push_front(k); }
@@ -751,7 +840,6 @@ void ReceiveFiles(const std::shared_ptr<Receive> &r) {
     auto manifest=Fetch(r,ManifestUrl(*r),kManifestLimit,true);
     std::string id; uint64_t total; auto entries=ParseManifest(manifest,&id,&total);
     auto proof=CheckTitles(entries);
-    RequireApproved(entries);
     if(!r->title.empty()) {
         for(const auto &e:entries) Require(e.title.empty()||e.title==r->title,"The sender offered a different title than the one requested");
         // Catalog downloads end up in the library; refuse before downloading rather than after.
@@ -760,6 +848,9 @@ void ReceiveFiles(const std::shared_ptr<Receive> &r) {
             if(AtError(fstatat(target.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW))!=ENOENT) throw std::runtime_error(dir+"/"+name+" already exists; not overwritten");
         }
     }
+    // The catalog's piece lists, or a PS5 package's header and container: fetched and checked first.
+    { std::lock_guard<std::mutex> lock(mu); r->state="verifying"; }
+    auto verification=PrepareVerification(r,entries);
     auto key=ContentKey(entries);
     Fd parent(OpenDir(r->folder)); auto dirname="Prospero-"+key; { std::lock_guard<std::mutex> lock(mu); r->staging=dirname; }
     AdoptStaging(parent.value,r->folder,dirname,key);
@@ -819,7 +910,7 @@ void ReceiveFiles(const std::shared_ptr<Receive> &r) {
             if(found==0) {
                 Require(S_ISREG(existing.st_mode)&&static_cast<uint64_t>(existing.st_size)==e.size,"Destination file exists and differs; it was not overwritten");
                 Fd fd(OpenAtChecked(root.value,e.path,O_RDONLY|O_NOFOLLOW));
-                Require(FileHash(fd.value,[r]{return r->stop.load();})==e.hash,"Destination file differs; it was not overwritten");
+                Require(VerifyFile(r,fd.value,verification,i,e.size),"Destination file differs; it was not overwritten");
                 ProveTitle(fd.value,proof[i],e);
                 std::lock_guard<std::mutex> lock(mu);r->done+=e.size;r->completed++;continue;
             }
@@ -827,22 +918,16 @@ void ReceiveFiles(const std::shared_ptr<Receive> &r) {
             auto part=".pmgr-part-"+std::to_string(i);
             Fd fd(OpenAtChecked(root.value,part,O_RDWR|O_CREAT|O_NOFOLLOW,0600)); struct stat st{};
             Require(fstat(fd.value,&st)==0&&S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size>=0&&static_cast<uint64_t>(st.st_size)<=e.size,"Invalid partial file");
-            ReceiveChunks(r,root.value,part,fd.value,i,e,static_cast<uint64_t>(st.st_size));
+            ReceiveChunks(r,root.value,part,fd.value,i,e,static_cast<uint64_t>(st.st_size),verification);
             Require(fsync(fd.value)==0,"Could not flush destination file");
-            { std::lock_guard<std::mutex> lock(mu);r->state="verifying"; }
-            if(FileHash(fd.value,[r]{return r->stop.load();})!=e.hash) {
-                Require(ftruncate(fd.value,0)==0,"Corrupt partial file could not be reset");
-                (void)unlinkat(root.value,(part+".map").c_str(),0);
-                throw std::runtime_error("SHA-256 mismatch; partial reset, resume to download this file again");
-            }
-            try { ProveTitle(fd.value,proof[i],e); } catch(...) { (void)ftruncate(fd.value,0); throw; }
+            Require(ftruncate(fd.value,e.size)==0,"Could not size destination file");
+            try { ProveTitle(fd.value,proof[i],e); } catch(...) { (void)ftruncate(fd.value,0); (void)unlinkat(root.value,(part+".map").c_str(),0); throw; }
             Require(!r->stop,"Paused");
             int late=AtError(fstatat(root.value,e.path.c_str(),&existing,AT_SYMLINK_NOFOLLOW));
             if(late==0) throw std::runtime_error("Destination appeared during transfer; not overwritten");
             if(late!=ENOENT) throw std::runtime_error("Could not inspect destination: errno "+std::to_string(late));
             Require(AtError(renameat(root.value,part.c_str(),root.value,e.path.c_str()))==0,"Could not finalize verified file");
             (void)unlinkat(root.value,(part+".map").c_str(),0);
-            { std::lock_guard<std::mutex> lock(mu);r->state="receiving"; }
         }
         { std::lock_guard<std::mutex> lock(mu);r->completed++; }
     }
@@ -996,6 +1081,73 @@ std::vector<std::string> TrackerPeers() {
     for(const auto &p:json.Get("peers").items()) { auto h=p.GetString("host"); if(PeerHost(h)&&out.size()<16) out.push_back(h); }
     return out;
 }
+// ---- Fingerprints, for proposing a title to the catalog (tools/catalog). A PS5 package reads only its
+// header and container; anything else is read whole once, several pieces at a time.
+struct FingerprintJob { std::string state="preparing", error, path, content, scheme; uint64_t size=0; int64_t mtime=0; std::atomic<uint64_t> hashed{0}, total{0}; };
+std::map<std::string,std::shared_ptr<FingerprintJob>> fingerprints; // by title, guarded by mu
+std::string Fingerprint(const std::string &path,const std::string &alias,const std::string &title,std::string *scheme,std::string *doc,
+                        std::atomic<uint64_t> *hashed,std::atomic<uint64_t> *total,const std::function<bool()> &stop) {
+    auto s=std::make_shared<Share>(); auto split=path.find_last_of('/');
+    s->base=split?path.substr(0,split):"/"; s->root_name=path.substr(split+1); s->alias=alias.empty()?s->root_name:alias;
+    { Fd base(OpenDir(s->base)); Walk(s,base.value,s->root_name,s->alias,path,0,title); }
+    Require(!s->entries.empty(),"Nothing to fingerprint");
+    const auto top=s->entries[0];
+    if(!top.dir&&PkgName(top.path)&&top.size>kPkgBlock) {
+        Fd fd(open(path.c_str(),O_RDONLY|O_NOFOLLOW)); std::string header(kPkgBlock,'\0'); Ps5PkgLayout layout;
+        Require(ReadFull(fd.value,header.data(),header.size(),0),"Could not read the package");
+        if(Ps5PkgParse(header,top.size,&layout)) {
+            uint64_t length=top.size-layout.container; *total=length; std::string head; uint64_t digests=0;
+            auto content=PkgContentFrom(fd.value,layout.container,length,header,&head,stop,hashed);
+            Require(Ps5PkgDigests(head,length,layout.blocks,&digests),"The package's container has no block digests");
+            *scheme="ps5pkg"; doc->clear(); return content;
+        }
+    }
+    PiecesDoc d; d.type=ContentType(Leaf(top.path),top.dir);
+    struct Task { size_t file; uint64_t piece; };
+    std::vector<std::string> disk; std::vector<Task> tasks; uint64_t all=0;
+    for(const auto &e:s->entries) {
+        PieceFile f; f.path=e.path==s->alias?"":e.path.substr(s->alias.size()+1); f.dir=e.dir; f.size=e.size;
+        f.pieces.assign(PieceCount(e.size)*32,'\0');
+        if(!e.dir) for(uint64_t k=0;k<PieceCount(e.size);k++) tasks.push_back({d.files.size(),k});
+        disk.push_back(f.path.empty()?path:path+"/"+f.path); all+=e.size; d.files.push_back(std::move(f));
+    }
+    *total=all;
+    std::atomic<size_t> next{0}; std::mutex failure_mu; std::string failure;
+    auto work=[&] {
+        std::string buf;
+        for(;;) {
+            size_t t=next++; if(t>=tasks.size()||stop()) return;
+            auto &f=d.files[tasks[t].file]; uint64_t at=tasks[t].piece*kPieceSize;
+            int raw=open(disk[tasks[t].file].c_str(),O_RDONLY|O_NOFOLLOW);
+            buf.resize(std::min<uint64_t>(kPieceSize,f.size-at));
+            bool ok=raw>=0; if(ok) { Fd fd(raw); ok=ReadFull(fd.value,buf.data(),buf.size(),at); }
+            if(!ok) { std::lock_guard<std::mutex> lock(failure_mu); if(failure.empty()) failure="Could not read "+disk[tasks[t].file]; next=tasks.size(); return; }
+            unsigned char dg[32]; Sha256Of(buf.data(),buf.size(),dg); std::memcpy(&f.pieces[tasks[t].piece*32],dg,32);
+            *hashed+=buf.size();
+        }
+    };
+    size_t workers=std::min<size_t>(tasks.size(),6); std::vector<std::thread> threads;
+    for(size_t w=0;w<workers;w++) threads.emplace_back(work);
+    for(auto &t:threads) t.join();
+    Require(!stop(),"Stopped"); if(!failure.empty()) throw std::runtime_error(failure);
+    for(size_t i=0;i<d.files.size();i++) {
+        struct stat st{}; if(d.files[i].dir) continue;
+        Require(stat(disk[i].c_str(),&st)==0&&static_cast<uint64_t>(st.st_size)==d.files[i].size&&st.st_mtime==s->entries[i].mtime,"A file changed while it was read");
+    }
+    *scheme="pieces"; *doc=PiecesDocJson(d); return PiecesContent(d);
+}
+struct FingerprintArgs { std::shared_ptr<FingerprintJob> job; std::string path, alias, title; };
+void *RunFingerprint(void *arg) {
+    std::unique_ptr<FingerprintArgs> a(static_cast<FingerprintArgs *>(arg)); auto j=a->job;
+    InstallCrashStack();
+    try {
+        std::string scheme, doc;
+        auto content=Fingerprint(a->path,a->alias,a->title,&scheme,&doc,&j->hashed,&j->total,[]{return false;});
+        if(scheme=="pieces") WriteFileAtomic(StateSubdir("pieces")+"/"+content+".json",doc);
+        std::lock_guard<std::mutex> lock(mu); j->content=content; j->scheme=scheme; j->state="ready";
+    } catch(const std::exception &e) { std::lock_guard<std::mutex> lock(mu); j->state="failed"; j->error=e.what(); }
+    return nullptr;
+}
 // Fetches the list of each trusted key from the project repository and keeps it when newer than
 // the one held (saved on disk, so the last good lists still apply offline).
 void SyncCatalogs() {
@@ -1003,7 +1155,7 @@ void SyncCatalogs() {
     if(url.empty()||!SignedCatalogEnabled()) return;
     for(const auto &key:SignedCatalogKeys()) {
         std::string body; DlResponse response;
-        bool ok=DlStream(url+key+".json",{},[&](const unsigned char *p,size_t n){
+        bool ok=DlStream(url+"signed/"+key+".json",{},[&](const unsigned char *p,size_t n){
             if(body.size()+n>kCatalogLimit*2) return false; body.append(reinterpret_cast<const char *>(p),n); return true;
         },[]{return false;},&response,true);
         std::string error; if(ok&&response.status==200) SignedCatalogAccept(body,&error);
@@ -1020,7 +1172,7 @@ void PeerInit(const std::string &dir,const std::string &library,const std::strin
 #endif
     SignedCatalogInit(dir+"/catalogs");
     std::lock_guard<std::mutex> lock(mu); state_dir=dir; state_path=dir+"/peer-receive.json";
-    hash_cache_path=dir+"/hash-cache.tsv"; library_dir=Normalize(library); apps_dir=apps; catalog.clear(); LoadHashCache();
+    library_dir=Normalize(library); apps_dir=apps; catalog.clear(); fingerprints.clear();
     try { Fd fd(open(state_path.c_str(),O_RDONLY|O_NOFOLLOW)); JsonValue j;
         if(JsonValue::Parse(ReadSmall(fd.value,8192),&j)&&PeerHost(j.GetString("host"))&&(Hex(j.GetString("code"),32)||ValidTitleId(j.GetString("title")))) {
             auto r=std::make_shared<Receive>();r->host=j.GetString("host");r->port=j.GetInt("port");r->code=j.GetString("code");r->title=j.GetString("title");r->folder=j.GetString("folder");r->name=j.GetString("name").substr(0,255);r->extra_hosts=HostsFrom(j.Get("hosts"),r->host);
@@ -1044,6 +1196,7 @@ void PeerInit(const std::string &dir,const std::string &library,const std::strin
 bool PeerBusy() {
     std::lock_guard<std::mutex> lock(mu);
     for(const auto &[id,s]:catalog) if(s->state=="preparing") return true;
+    for(const auto &[id,f]:fingerprints) if(f->state=="preparing") return true;
     return (receive&&receive->running)||(share&&!share->stop&&(share->state=="preparing"||share->state=="ready")&&Clock::now()<share->expires);
 }
 std::string SourcesJson(const Receive &r) {
@@ -1056,7 +1209,7 @@ std::string PeerStatus() {
     if(share) {
         auto state=Clock::now()>=share->expires?"expired":share->state;
         std::vector<std::string> titles; for(const auto &t:share->titles) titles.push_back(JsonWriter::Quote(t));
-        out.Raw("share",JsonWriter().Str("state",state).Str("code",state=="ready"?share->code:"").Str("current",share->current).Str("error",share->error).Int("hashed",share->hashed).Int("included",share->included).Int("skipped",share->skipped).Raw("titles",JsonWriter::Array(titles)).Done());
+        out.Raw("share",JsonWriter().Str("state",state).Str("code",state=="ready"?share->code:"").Str("current",share->current).Str("error",share->error).Int("included",share->included).Int("skipped",share->skipped).Raw("titles",JsonWriter::Array(titles)).Done());
     } else out.Raw("share","null");
     if(receive) { auto &r=*receive;out.Raw("receive",JsonWriter().Str("state",r.state).Str("error",r.error).Str("current",r.current).Str("title",r.title).Str("name",r.name).Str("host",r.host).Str("folder",r.destination).Int("done",std::min(r.total,r.done+(r.running?r.inflight.load():0))).Int("total",r.total).Int("completed",r.completed).Int("count",r.count).Raw("sources",SourcesJson(r)).Done()); }
     else out.Raw("receive","null");
@@ -1210,7 +1363,7 @@ PeerReply PeerCatalogManifest(const std::string &title,const std::string &review
             auto next=std::make_shared<Share>(); next->id=RandomCode(); next->path=item->path; next->expected=item->size; next->mtime=item->mtime;
             next->expires=Clock::time_point::max(); StartPrepare(next,item->path,item->alias,title); s=next;
         }
-        return {202,JsonWriter().Str("state","preparing").Int("hashed",s->hashed).Int("total",s->expected).Done()};
+        return {202,JsonWriter().Str("state","preparing").Int("total",s->expected).Done()};
     } catch(const std::exception &e) { return {500,e.what()}; }
 }
 PeerReply PeerCatalogChunk(const std::string &title,size_t index,uint64_t offset,const std::string &client) {
@@ -1257,6 +1410,37 @@ std::string PeerDiscover(const std::vector<std::string> &extra_hosts) {
         peers.push_back(JsonWriter().Str("host",host).Int("port",kPeerPort).Raw("titles",JsonWriter::Array(titles)).Done());
     }
     return JsonWriter().Raw("peers",JsonWriter::Array(peers)).Int("scanned",hosts.size()).Int("hidden_unlisted",hidden_unlisted).Done();
+}
+PeerReply PeerCatalogFingerprint(const std::string &title,const std::string &client) {
+    try {
+        if(client.empty()||!LanHost(client)) return {403,"Fingerprints are for the local network"};
+        if(!ValidTitleId(title)) return {404,"Title not served"};
+        std::optional<CatalogItem> item; for(auto &i:CatalogItems()) if(i.id==title) { item=i; break; }
+        if(!item) return {404,"Title not served"};
+        std::lock_guard<std::mutex> lock(mu); auto &j=fingerprints[title];
+        if(j&&j->state=="failed") { auto error=j->error; fingerprints.erase(title); return {500,error}; }
+        if(!j||j->path!=item->path||j->size!=item->size||j->mtime!=item->mtime) {
+            j=std::make_shared<FingerprintJob>(); j->path=item->path; j->size=item->size; j->mtime=item->mtime;
+            auto *args=new FingerprintArgs{j,item->path,item->alias,title};
+            try { StartThread(RunFingerprint,args); } catch(...) { delete args; fingerprints.erase(title); throw; }
+        }
+        if(j->state=="ready") return {200,JsonWriter().Str("title",title).Int("size",j->size).Str("content",j->content).Str("scheme",j->scheme).Done()};
+        return {202,JsonWriter().Str("state","preparing").Int("hashed",j->hashed).Int("total",j->total).Done()};
+    } catch(const std::exception &e) { return {500,e.what()}; }
+}
+PeerReply PeerCatalogPieces(const std::string &title,const std::string &client) {
+    if(client.empty()||!LanHost(client)) return {403,"Fingerprints are for the local network"};
+    std::string content;
+    { std::lock_guard<std::mutex> lock(mu); auto it=fingerprints.find(title);
+      if(it==fingerprints.end()||it->second->state!="ready"||it->second->scheme!="pieces") return {404,"No piece list for this title"};
+      content=it->second->content; }
+    auto body=ReadFileIfAny(StateDir()+"/pieces/"+content+".json",kPiecesLimit);
+    if(body.empty()) return {404,"No piece list for this title"};
+    return {200,body};
+}
+bool PeerFingerprintPath(const std::string &path,const std::string &title,std::string *content,std::string *scheme,std::string *doc,std::string *error) {
+    try { std::atomic<uint64_t> hashed{0}, total{0}; *content=Fingerprint(Normalize(path),"",title,scheme,doc,&hashed,&total,[]{return false;}); return true; }
+    catch(const std::exception &e) { *error=e.what(); return false; }
 }
 void PeerSyncCatalog() { SyncCatalogs(); }
 void PeerSetCatalogUrl(const std::string &url) { std::lock_guard<std::mutex> lock(mu); catalog_url=url; }

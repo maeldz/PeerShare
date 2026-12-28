@@ -10,7 +10,7 @@ cc -std=c99 -O1 -g -fsanitize=address,undefined -c "$mono/monocypher-ed25519.c" 
 c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fsanitize=address,undefined -DPEER_HOST_TEST \
   -DPEER_TEST_DIR="\"$root/tests\"" \
   -I"$root/source/backend/include" "$root/tests/peer_transfer_test.cpp" "$root/source/backend/src/peer_transfer.cpp" \
-  "$root/source/backend/src/title_id.cpp" "$root/source/backend/src/json_value.cpp" "$root/source/backend/src/signed_catalog.cpp" \
+  "$root/source/backend/src/title_id.cpp" "$root/source/backend/src/json_value.cpp" "$root/source/backend/src/signed_catalog.cpp" "$root/source/backend/src/digest.cpp" "$root/source/backend/src/content_scheme.cpp" \
   "$root/source/backend/src/json_writer.cpp" "$out/monocypher.o" "$out/monocypher-ed25519.o" -o "$out/native"
 # A real exFAT image with sce_sys/param.json at its root, the layout ShadowMount+ installs.
 mkdir -p "$out/image/sce_sys"

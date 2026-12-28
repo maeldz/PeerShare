@@ -32,7 +32,7 @@ const fold = text => (text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '
 
 export function downloadState(status, title) {
   const r = status?.receive;
-  if (r && r.title === title && ['connecting', 'waiting', 'receiving', 'installing'].includes(r.state)) return 'downloading';
+  if (r && r.title === title && ['connecting', 'waiting', 'verifying', 'receiving', 'installing'].includes(r.state)) return 'downloading';
   if (r && r.title === title && r.state === 'paused') return 'paused';
   if (status?.queue?.some(q => q.title === title)) return 'queued';
   return null;

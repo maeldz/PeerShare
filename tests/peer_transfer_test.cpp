@@ -2,6 +2,7 @@
 // argv[1]: scratch folder. argv[2]: an exFAT image whose sce_sys/param.json names PPSA00013.
 #include "peer_transfer.hpp"
 #include "signed_catalog.hpp"
+#include "digest.hpp"
 #include "downloader_http.hpp"
 #include "json_value.hpp"
 #include "json_writer.hpp"
@@ -114,15 +115,37 @@ static void Publish(const std::string &args) {
     auto out=lists/("d"+std::to_string(++seq_d)+".json"); Sign(seed_d,seq_d,out,args);
     std::string error; if(!SignedCatalogAccept(read_file(out),&error)) { std::cerr<<error<<"\n"; std::abort(); }
 }
-static std::string Approve(const fs::path &manifest,const std::string &title,const std::string &version,const std::string &name) {
-    return " --approve '"+manifest.string()+"' "+title+" '"+version+"' '"+name+"'";
+// catalog_sign.py arguments approving a fingerprinted title. A pieces document goes where the
+// repository keeps it (catalog/pieces/<content>.json); catalog_sign.py works the content out from it
+// with the catalog tool's own code, so a mismatch with this code fails the transfers.
+static std::string ApproveFound(const std::string &content,const std::string &scheme,const std::string &doc,uint64_t size,
+                                const std::string &title,const std::string &version,const std::string &name) {
+    if(scheme=="ps5pkg") return " --approve "+content+" "+std::to_string(size)+" "+title+" '"+version+"' '"+name+"'";
+    assert(scheme=="pieces"); auto file=lists/("pieces-"+content+".json"); write_file(file,doc); github["pieces/"+content+".json"]=doc;
+    return " --approve-doc '"+file.string()+"' "+title+" '"+version+"' '"+name+"'";
 }
-// A title's manifest as a LAN client proposing it sees it (?all=1), once its files are hashed.
-static std::string Reviewed(const std::string &title,const fs::path &out) {
+static std::map<std::string,std::string> content_of; // title -> content of its last Approve()
+static std::string Approve(const fs::path &path,const std::string &title,const std::string &version,const std::string &name) {
+    std::string content,scheme,doc,error;
+    if(!PeerFingerprintPath(path.string(),title,&content,&scheme,&doc,&error)) { std::cerr<<error<<"\n"; std::abort(); }
+    content_of[title]=content;
+    return ApproveFound(content,scheme,doc,scheme=="ps5pkg"?fs::file_size(path):0,title,version,name);
+}
+// A served title as peershare_catalog.py propose sees it: the fingerprint route (LAN only).
+struct Found { std::string content, scheme, doc; uint64_t size=0; };
+static Found Fingerprinted(const std::string &title) {
+    assert(PeerCatalogFingerprint(title,"8.8.8.8").status==403&&PeerCatalogPieces(title,"8.8.8.8").status==403);
     for(int i=0;i<2000;i++) {
-        auto r=PeerCatalogManifest(title,"192.168.0.9");
-        if(r.status==200) { write_file(out,r.body); return r.body; }
-        assert(r.status==202); std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        auto r=PeerCatalogFingerprint(title,"192.168.0.9");
+        if(r.status==200) {
+            JsonValue j; assert(JsonValue::Parse(r.body,&j)&&j.GetString("title")==title);
+            Found f{j.GetString("content"),j.GetString("scheme"),"",static_cast<uint64_t>(j.GetInt("size"))};
+            auto pieces=PeerCatalogPieces(title,"192.168.0.9");
+            if(f.scheme=="pieces") { assert(pieces.status==200); f.doc=pieces.body; } else assert(pieces.status==404);
+            return f;
+        }
+        if(r.status!=202) { std::cerr<<r.body<<"\n"; std::abort(); }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     std::abort();
 }
@@ -139,7 +162,7 @@ int main(int argc,char **argv) {
     write_file(root/"source/app/eboot.bin",large);write_file(root/"source/app/zero","");write_file(root/"source/app/ação.txt","hello\n");
     const auto package=pkg("PPSA00012",'p'); write_file(root/"source/PPSA00012.pkg",package); write_file(root/"source/loose.txt","not a game\n");
     PeerSetShadowMountUrl(""); PeerInit((root/"state").string(),(root/"lib").string(),(root/"apps").string());std::string error;
-    lists=root/"lists"; fs::create_directory(lists);
+    lists=root/"lists"; fs::create_directory(lists); PeerSetCatalogUrl("https://catalog.test/");
     // No catalog key, or nothing in the catalog: nothing is shared.
     assert(PeerShare((root/"source").string(),&error)); assert(wait("share","failed").GetString("error").find("in the catalog")!=std::string::npos); PeerStopShare();
     auto key_d=Sign(seed_d,1,lists/"probe-d.json"); SignedCatalogSetKeys({key_d}); assert(SignedCatalogEnabled());
@@ -155,10 +178,11 @@ int main(int argc,char **argv) {
     fs::create_directory(root/"dest0");
     assert(PeerReceive("127.0.0.1",7173,code,(root/"dest0").string(),&error));
     assert(wait("receive","failed").GetString("error").find("not in the catalog")!=std::string::npos&&fs::is_empty(root/"dest0"));
-    // The real fingerprints, as peershare_catalog.py propose computes them.
-    const auto shared_manifest=root/"share.json"; write_file(shared_manifest,manifest.body);
-    const auto both=Approve(shared_manifest,"PPSA00011","01.000.000","Folder Game")+Approve(shared_manifest,"PPSA00012","","Package Game");
+    // The real fingerprints, as peershare_catalog.py propose computes them; the Python tool works out the
+    // same content values from the pieces documents.
+    const auto both=Approve(root/"source/app","PPSA00011","01.000.000","Folder Game")+Approve(root/"source/PPSA00012.pkg","PPSA00012","","Package Game");
     Publish(both);
+    { auto a=SignedCatalogApprovals(); assert(a.size()==2); for(const auto &x:a) assert(x.content==content_of[x.title]); }
     assert(PeerChunk(code,99999,0).status==409);assert(PeerChunk(code,0,0).status==409);
     assert(!PeerReceive("224.0.0.1",7173,code,(root/"dest").string(),&error)&&!PeerReceive("100.64.0.1",7173,code,(root/"dest").string(),&error));
     assert(!PeerReceive("127.0.0.1",7173,"bad",(root/"dest").string(),&error));
@@ -174,7 +198,7 @@ int main(int argc,char **argv) {
     write_file(received/"source/app/eboot.bin",std::string(large.size(),'x'));
     assert(PeerControl("resume",&error));wait("receive","failed");assert(read_file(received/"source/app/eboot.bin")[0]=='x');
     fs::create_directory(root/"dest2");corrupt=true;
-    assert(PeerReceive("127.0.0.1",7173,code,(root/"dest2").string(),&error));auto failed=wait("receive","failed");assert(failed.GetString("error").find("SHA-256")!=std::string::npos);
+    assert(PeerReceive("127.0.0.1",7173,code,(root/"dest2").string(),&error));auto failed=wait("receive","failed");assert(failed.GetString("error").find("does not match the catalog")!=std::string::npos);
     assert(PeerControl("resume",&error));wait("receive","done");
     fs::create_directory(root/"dest3");no_space=true;
     assert(PeerReceive("127.0.0.1",7173,code,(root/"dest3").string(),&error));failed=wait("receive","failed");assert(failed.GetString("error").find("space")!=std::string::npos);no_space=false;
@@ -185,7 +209,7 @@ int main(int argc,char **argv) {
     // under that title.
     forged=manifest.body;pos=forged.find("\"path\":\"source/PPSA00012.pkg\"");assert(pos!=std::string::npos);
     auto title_at=forged.find("PPSA00012\"",forged.find("\"title\"",pos));forged.replace(title_at,9,"PPSA00011");
-    write_file(root/"forged.json",forged); Publish(Approve(root/"forged.json","PPSA00011","1","Forged"));
+    Publish(both+Approve(root/"source/PPSA00012.pkg","PPSA00011","1","Forged"));
     fs::create_directory(root/"dest5");
     assert(PeerReceive("127.0.0.1",7173,code,(root/"dest5").string(),&error));failed=wait("receive","failed");
     assert(failed.GetString("error").find("does not identify as PPSA00011")!=std::string::npos);forged.clear(); Publish(both);
@@ -199,7 +223,7 @@ int main(int argc,char **argv) {
     PeerStopShare();assert(PeerManifest(code).status==403);
     fs::create_symlink(root/"source/app/eboot.bin",root/"source/app/link.bin");assert(PeerShare((root/"source").string(),&error));wait("share","failed");PeerStopShare();assert(!PeerBusy());assert(fs::remove(root/"source/app/link.bin"));
     // Only titles the catalog lists are offered, the rest skipped and counted.
-    Publish(Approve(shared_manifest,"PPSA00012","","Package Game"));
+    Publish(Approve(root/"source/PPSA00012.pkg","PPSA00012","","Package Game"));
     assert(PeerShare((root/"source").string(),&error));auto partial=wait("share","ready");
     auto partial_paths=ManifestPaths(PeerManifest(partial.GetString("code")).body);
     assert(partial_paths.size()==2&&Contains(partial_paths,"source")&&Contains(partial_paths,"source/PPSA00012.pkg"));
@@ -211,7 +235,7 @@ int main(int argc,char **argv) {
     // The receiver refuses a manifest with titles its catalog no longer lists before creating anything.
     Publish(both);
     assert(PeerShare((root/"source").string(),&error));auto full=wait("share","ready");auto full_code=full.GetString("code");
-    Publish(Approve(shared_manifest,"PPSA00012","","Package Game"));
+    Publish(Approve(root/"source/PPSA00012.pkg","PPSA00012","","Package Game"));
     fs::create_directory(root/"dest4");
     assert(PeerReceive("127.0.0.1",7173,full_code,(root/"dest4").string(),&error));auto refused=wait("receive","failed");
     assert(refused.GetString("error").find("PPSA00011")!=std::string::npos&&fs::is_empty(root/"dest4"));
@@ -223,7 +247,9 @@ int main(int argc,char **argv) {
     games_json="{\"games\":["+Game("PPSA00013","Image Game",root/"shelf/PPSA00013.exfat","image")+","+Game("PPSA00012","Package Game",root/"shelf/app.pkg","pkg")+","
         +Game("PPSA00017","Missing",root/"shelf/missing.exfat","image")+","+Game("PPSA00018","Unlisted",root/"shelf/app.pkg","pkg")+"]}";
     PeerSetShadowMountUrl("http://127.0.0.1:10101");
-    Reviewed("PPSA00013",root/"m13.json"); Publish(both+Approve(root/"m13.json","PPSA00013","01.020.000","Image Game"));
+    const auto f13=Fingerprinted("PPSA00013"); assert(f13.scheme=="pieces"&&f13.size==image.size());
+    auto approve13=[&](const std::string &version,const std::string &name){ return ApproveFound(f13.content,f13.scheme,f13.doc,f13.size,"PPSA00013",version,name); };
+    Publish(both+approve13("01.020.000","Image Game"));
     JsonValue cat; assert(JsonValue::Parse(PeerCatalog().body,&cat)); assert(cat.Get("titles").items().size()==2);
     assert(cat.Get("titles").items()[0].GetString("title")=="PPSA00013"&&cat.Get("titles").items()[0].GetString("name")=="Image Game");
     assert(cat.Get("titles").items()[0].GetString("format")=="exfat"&&cat.Get("titles").items()[1].GetString("format")=="pkg");
@@ -242,6 +268,11 @@ int main(int argc,char **argv) {
     // The download list: a second title waits while one runs, can leave the queue, and a cancel
     // removes the partial files.
     assert(PeerCatalogIcon("PPSA00013").status==200&&PeerCatalogIcon("PPSA00013").body.starts_with("\x89PNG")&&PeerCatalogIcon("PPSA00018").status==404);
+    // The receiver gets the piece list from the repository, and refuses a damaged one.
+    fs::remove_all(root/"state/pieces"); github["pieces/"+f13.content+".json"]="{\"format\":1}";
+    hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00013",&error)); failed=wait("receive","failed");
+    assert(failed.GetString("error").find("piece list")!=std::string::npos&&!fs::exists(root/"lib/PPSA00013.exfat"));
+    github["pieces/"+f13.content+".json"]=f13.doc;
     pause_next=true; hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00013",&error,"Image Game",1));
     wait("receive","paused"); assert(!fs::is_empty(root/"state/incoming"));
     hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00011",&error,"Folder Game"));
@@ -255,6 +286,7 @@ int main(int argc,char **argv) {
     hide_games=1; if(!PeerDownload("127.0.0.1",7173,"PPSA00013",&error)){std::cerr<<"DL: "<<error<<"\n";assert(false);}
     auto got=wait("receive","done"); assert(got.GetString("folder")==(root/"lib/PPSA00013.exfat").string());
     assert(read_file(root/"lib/PPSA00013.exfat")==image&&fs::is_empty(root/"state/incoming"));
+    assert(read_file(root/("state/pieces/"+f13.content+".json"))==f13.doc); // kept for the next time
     // An installed package goes out as <ID>.pkg and is handed to ShadowMount+ to install.
     fs::remove(root/"apps/PPSA00012");
     hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00012",&error));wait("receive","done");
@@ -275,6 +307,42 @@ int main(int argc,char **argv) {
     hide_games=1; assert(!PeerDownload("127.0.0.1",7173,"PPSA00013",&error)&&error.find("already has")!=std::string::npos);
     assert(!PeerBusy());
 
+    // A PS5 package (FIH) is checked against its own header and container: the catalog pins those and
+    // their block digests (SHA3-256, stored byte-reversed) vouch for every 64 KiB of the image. Nothing is
+    // published for it, and nobody reads the whole file to propose it.
+    {
+        const uint64_t blocks=80, container=0x10000+blocks*0x10000;
+        std::string ps5(container+4096,'\0');
+        for(uint64_t i=0x10000;i<container;i++) ps5[i]=static_cast<char>((i*131+i/65536)%253);
+        auto le64=[&](size_t at,uint64_t v){ for(int b=0;b<8;b++) ps5[at+b]=static_cast<char>(v>>(8*b)); };
+        auto be32=[&](size_t at,uint32_t v){ for(int b=0;b<4;b++) ps5[at+b]=static_cast<char>(v>>(8*(3-b))); };
+        ps5.replace(0,4,"\x7F""FIH"); ps5[6]=3; le64(0x10,0x10000); le64(0x18,blocks*0x10000); le64(0x58,container);
+        ps5.replace(container,4,"\x7F""CNT"); const std::string cid="UP9000-PPSA00019_00-PEERSHAREPS5PKG0"; ps5.replace(container+0x40,cid.size(),cid);
+        be32(container+0x10,1); be32(container+0x18,0x100); be32(container+0x100,0x40A); be32(container+0x110,0x200); be32(container+0x114,blocks*32);
+        for(uint64_t k=0;k<blocks;k++) {
+            unsigned char d[32]; Sha3_256(ps5.data()+0x10000+k*0x10000,0x10000,d);
+            for(int b=0;b<32;b++) ps5[container+0x200+k*32+b]=static_cast<char>(d[31-b]);
+        }
+        write_file(root/"shelf/ps5.pkg",ps5);
+        const auto saved=games_json; games_json="{\"games\":["+Game("PPSA00019","PS5 Package",root/"shelf/ps5.pkg","pkg")+"]}";
+        const auto f=Fingerprinted("PPSA00019"); assert(f.scheme=="ps5pkg"&&f.size==ps5.size());
+        { std::string c,sc,doc; assert(PeerFingerprintPath((root/"shelf/ps5.pkg").string(),"PPSA00019",&c,&sc,&doc,&error)&&c==f.content&&sc=="ps5pkg"&&doc.empty()); }
+        Publish(ApproveFound(f.content,f.scheme,"",f.size,"PPSA00019","","PS5 Package"));
+        // One changed image byte: the header and container still match, that block does not.
+        auto bad=ps5; bad[0x10000+70*0x10000+77]^=1; write_file(root/"shelf/ps5.pkg",bad);
+        hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00019",&error)); failed=wait("receive","failed");
+        assert(failed.GetString("error").find("does not match the catalog")!=std::string::npos&&!fs::exists(root/"state/packages/PPSA00019.pkg"));
+        assert(fs::exists(root/("state/verify/"+f.content+".cnt"))); // the good container is kept
+        // A changed container is refused before any of the image is fetched.
+        fs::remove_all(root/"state/verify"); bad=ps5; bad[container+0x300]^=1; write_file(root/"shelf/ps5.pkg",bad);
+        hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00019",&error)); failed=wait("receive","failed");
+        assert(failed.GetString("error").find("Transfer refused")!=std::string::npos&&failed.GetString("error").find("match the catalog")!=std::string::npos);
+        write_file(root/"shelf/ps5.pkg",ps5);
+        hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00019",&error)); wait("receive","done");
+        assert(read_file(root/"state/packages/PPSA00019.pkg")==ps5);
+        games_json=saved; fs::remove(root/"shelf/ps5.pkg"); assert(!PeerBusy());
+    }
+
     // Signed catalogs: only the title contents a trusted list approves are listed, served and accepted.
     const std::string seed_a(64,'a'), seed_b(64,'b'), seed_c(64,'c');
     auto key_a=Sign(seed_a,1,root/"probe-a.json"), key_b=Sign(seed_b,1,root/"probe-b.json"), key_c=Sign(seed_c,1,root/"probe-c.json");
@@ -285,23 +353,21 @@ int main(int argc,char **argv) {
     { auto all=titles_of(PeerCatalog("192.168.0.9").body); assert(all.size()==3&&!all[0].GetBool("approved",true)); }
     assert(titles_of(PeerCatalog("8.8.8.8").body).empty());              // review mode is LAN only
     assert(PeerCatalogManifest("PPSA00013").status==404);
-    auto reviewed=PeerReply{200,Reviewed("PPSA00013",root/"m13.json")};
     hide_games=1; assert(JsonValue::Parse(PeerDiscover({"127.0.0.1"}),&found)&&found.Get("peers").items()[0].Get("titles").items().empty());
     // Bad signature, an untrusted key and junk are refused.
-    Sign(seed_a,5,root/"a5.json","--approve '"+(root/"m13.json").string()+"' PPSA00013 01.020.000 'Approved Name'");
+    Sign(seed_a,5,root/"a5.json",approve13("01.020.000","Approved Name"));
     auto a5=read_file(root/"a5.json"); auto tampered=a5; tampered.replace(tampered.find("Approved Name"),8,"Tampered");
     assert(!SignedCatalogAccept(tampered,&error)&&error.find("signature")!=std::string::npos);
-    Sign(seed_c,9,root/"c9.json","--approve '"+(root/"m13.json").string()+"' PPSA00013 1 X");
+    Sign(seed_c,9,root/"c9.json",approve13("1","X"));
     assert(!SignedCatalogAccept(read_file(root/"c9.json"),&error)&&error.find("does not trust")!=std::string::npos);
     assert(!SignedCatalogAccept("{}",&error)&&!SignedCatalogAccept("x",&error));
-    // A list that approves other bytes under the same ID and size gets listed, but the receiver
-    // compares the files themselves and refuses before writing anything.
-    JsonValue m13; assert(JsonValue::Parse(reviewed.body,&m13)); auto size13=std::to_string(m13.GetInt("total"));
-    Sign(seed_b,3,root/"b3.json","--fake PPSA00013 "+size13);
+    // A list that approves other bytes under the same ID and size gets listed, but without the piece
+    // list of those bytes the receiver refuses before writing anything.
+    Sign(seed_b,3,root/"b3.json","--fake PPSA00013 "+std::to_string(f13.size));
     assert(SignedCatalogAccept(read_file(root/"b3.json"),&error));
     assert(titles_of(PeerCatalog().body).size()==1);
     hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00013",&error)); failed=wait("receive","failed");
-    assert(failed.GetString("error").find("not in the catalog")!=std::string::npos&&fs::is_empty(root/"state/incoming")&&!fs::exists(root/"lib/PPSA00013.exfat"));
+    assert(failed.GetString("error").find("piece list")!=std::string::npos&&fs::is_empty(root/"state/incoming")&&!fs::exists(root/"lib/PPSA00013.exfat"));
     // The real approval: listed under the catalog's name and version, and downloads.
     assert(SignedCatalogAccept(a5,&error)); assert(SignedCatalogAccept(a5,&error)); // the same list again is fine
     Sign(seed_b,7,root/"b7.json"); assert(SignedCatalogAccept(read_file(root/"b7.json"),&error)); // B revokes its approval
@@ -312,14 +378,14 @@ int main(int argc,char **argv) {
     assert(read_file(root/"lib/PPSA00013.exfat")==image);
     // Anti-rollback: an older list from the same key is refused; a newer one replaces it and
     // can revoke. Lists survive a restart.
-    Sign(seed_a,4,root/"a4.json","--approve '"+(root/"m13.json").string()+"' PPSA00013 01.020.000 Old");
+    Sign(seed_a,4,root/"a4.json",approve13("01.020.000","Old"));
     assert(!SignedCatalogAccept(read_file(root/"a4.json"),&error)&&error.find("older")!=std::string::npos);
     assert(!SignedCatalogAccept(read_file(root/"b3.json"),&error));
     PeerInit((root/"state").string(),(root/"lib").string(),(root/"apps").string());
     assert(SignedCatalogSeqs().size()==2&&SignedCatalogSeqs()[key_a]==5&&SignedCatalogSeqs()[key_b]==7);
-    // The lists come from the repository: discovery fetches <url><key>.json for every trusted key and
-    // keeps only newer, correctly signed ones; a forged file there changes nothing.
-    PeerSetCatalogUrl("https://catalog.test/signed/"); SignedCatalogReset(); assert(SignedCatalogApprovals().empty());
+    // The lists come from the repository: discovery fetches <url>signed/<key>.json for every trusted key
+    // and keeps only newer, correctly signed ones; a forged file there changes nothing.
+    github.clear(); SignedCatalogReset(); assert(SignedCatalogApprovals().empty());
     github["signed/"+key_a+".json"]=a5; github["signed/"+key_b+".json"]=tampered;
     hide_games=1; assert(JsonValue::Parse(PeerDiscover({"127.0.0.1"}),&found));
     assert(SignedCatalogSeqs()[key_a]==5&&!SignedCatalogSeqs().count(key_b)&&SignedCatalogApprovals().size()==1);
@@ -329,5 +395,5 @@ int main(int argc,char **argv) {
     Sign(seed_a,6,root/"a6.json"); assert(SignedCatalogAccept(read_file(root/"a6.json"),&error)&&SignedCatalogApprovals().empty());
     assert(titles_of(PeerCatalog().body).empty());
     SignedCatalogSetKeys({});
-    std::cout<<"Native transfer: title folders/packages/images, catalog-gated sharing, proofs, pause/restart/resume, hashes, corruption, space, codes, traversal, symlinks, no-overwrite, catalog, discovery, downloads, multi-source downloads and signed catalogs passed\n";
+    std::cout<<"Native transfer: title folders/packages/images, catalog-gated sharing, proofs, pause/restart/resume, piece lists, PS5 package digests, corruption, space, codes, traversal, symlinks, no-overwrite, catalog, discovery, downloads, multi-source downloads and signed catalogs passed\n";
 }

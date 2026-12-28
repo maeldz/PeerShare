@@ -60,6 +60,7 @@
   "downloads": {
     "connecting": "Connecting",
     "waiting": "Preparing on the other console",
+    "verifying": "Checking against the catalog",
     "receiving": "Downloading",
     "installing": "Installing",
     "paused": "Paused",

@@ -6,14 +6,16 @@ reaches main, the "catalog" GitHub Actions workflow signs it into catalog/signed
 what consoles download. Nobody signs by hand.
 
   peershare_catalog.py titles             titles the consoles on this network offer
-  peershare_catalog.py propose TITLE      hash a console's copy of TITLE and add it to catalog/titles.json;
-                                          then commit it on a branch and open a pull request
-  peershare_catalog.py export [--host IP] [-o FILE]
+  peershare_catalog.py propose TITLE      fingerprint a console's copy of TITLE and add it to
+                                          catalog/titles.json (and its piece list to catalog/pieces/);
+                                          then commit them on a branch and open a pull request
+  peershare_catalog.py export [--host IP] [-o FILE] [--exclude ID ...]
                                           every title ShadowMount+ loads on the consoles, as catalog
                                           entries (title, version, size, content, name), JSON
   peershare_catalog.py revoke TITLE [--content PREFIX]
   peershare_catalog.py list
-  peershare_catalog.py check              validate catalog/titles.json as consoles will (pull request check)
+  peershare_catalog.py check              validate catalog/titles.json and catalog/pieces/ as consoles will
+                                          (pull request check)
   peershare_catalog.py sign               used by the workflow: sign titles.json with the key in
                                           $CATALOG_SIGNING_KEY (64 hex) into catalog/signed/<public key>.json
 
@@ -36,6 +38,7 @@ PORT = 7173
 REPO = Path(__file__).resolve().parent.parent.parent
 TITLES = REPO / "catalog" / "titles.json"
 SIGNED = REPO / "catalog" / "signed"
+PIECES = REPO / "catalog" / "pieces"
 
 
 def die(msg):
@@ -60,44 +63,63 @@ def save_titles(titles):
 
 
 # ---------------------------------------------------------------- content fingerprint
-def title_contents(entries):
-    """Same value as TitleContents() in peer_transfer.cpp: what a catalog entry pins."""
-    by_path = {e["path"]: e for e in entries}
-    out = []
-    for root in entries:
-        if not root.get("title"):
+# A catalog entry's content value comes from one of two schemes (content_scheme.cpp):
+#   ps5pkg  a PS5 package: SHA-256 of its 64 KiB header and its container, whose block digests then
+#           vouch for every 64 KiB of the image. Nothing else is published.
+#   pieces  anything else: the SHA-256 of every 4 MiB piece of every file, published in
+#           catalog/pieces/<content>.json so receivers can check each piece as it arrives.
+PIECE_SIZE = 4 << 20
+
+
+def parse_pieces_doc(doc):
+    """Checks a pieces document as ParsePiecesDoc() does; returns its problems."""
+    if not isinstance(doc, dict) or doc.get("format") != 1 or doc.get("piece_size") != PIECE_SIZE:
+        return ["unsupported pieces document"]
+    if not re.fullmatch(r"[a-z0-9]{0,16}", str(doc.get("type", "-"))):
+        return ["invalid type"]
+    files = doc.get("files")
+    if not isinstance(files, list) or not 0 < len(files) <= 20000:
+        return ["no file list"]
+    out, paths = [], set()
+    for f in files:
+        path, size, pieces = f.get("path"), f.get("size"), f.get("pieces", "")
+        parts = path.split("/") if isinstance(path, str) and path else []
+        if not isinstance(path, str) or len(path) > 1024 or any(p in ("", ".", "..") or re.search(r"[\x00-\x1f\x7f\\]", p) for p in parts) \
+                or not isinstance(f.get("dir"), bool) or not isinstance(size, int) or not 0 <= size <= 1 << 50:
+            out.append(f"invalid entry {path!r}")
             continue
-        path = root["path"]
-        if "/" in path:
-            parent = by_path.get(path.rsplit("/", 1)[0])
-            if parent is not None and parent.get("title"):
-                continue
-        lines, size = [], 0
-        for e in entries:
-            p = e["path"]
-            if p == path:
-                rel = ""
-            elif p.startswith(path + "/") and len(p) > len(path) + 1:
-                rel = p[len(path) + 1:]
-            else:
-                continue
-            digest = "d" if e["dir"] else e["sha256"]
-            lines.append(rel.encode() + b"\0" + str(e["size"]).encode() + b"\0" + digest.encode() + b"\n")
-            size += e["size"]
-        lines.sort()
-        if root["dir"]:
-            kind = "dir"
-        else:
-            leaf = path.rsplit("/", 1)[-1].lower()
-            kind = leaf.rsplit(".", 1)[1] if "." in leaf else ""
-        h = hashlib.sha256(b"peershare-content-1\0" + kind.encode() + b"\n")
-        for line in lines:
-            h.update(line)
-        out.append({"title": root["title"], "content": h.hexdigest(), "size": size})
+        if path in paths:
+            out.append(f"repeats {path!r}")
+        paths.add(path)
+        if f["dir"]:
+            if size or pieces:
+                out.append(f"folder {path!r} has data")
+        elif not re.fullmatch(r"(?:[0-9a-f]{64})*", str(pieces)) or len(pieces) != (size + PIECE_SIZE - 1) // PIECE_SIZE * 64:
+            out.append(f"{path!r} has the wrong number of pieces")
+    if "" not in paths:
+        out.append("no root")
+    elif (doc["type"] == "dir") != any(f.get("path") == "" and f.get("dir") is True for f in files):
+        out.append("type does not match the root")
+    for p in paths:
+        if p and (p.rsplit("/", 1)[0] if "/" in p else "") not in paths:
+            out.append(f"{p!r} is outside a listed folder")
     return out
 
 
-# ---------------------------------------------------------------- validation (as moderation.cpp checks)
+def content_from_doc(doc):
+    """Same value as PiecesContent(): (content, size) of a pieces document."""
+    lines, size = [], 0
+    for f in doc["files"]:
+        digest = b"d" if f["dir"] else hashlib.sha256(bytes.fromhex(f["pieces"])).hexdigest().encode()
+        lines.append(f["path"].encode() + b"\0" + str(f["size"]).encode() + b"\0" + digest + b"\n")
+        size += f["size"]
+    h = hashlib.sha256(b"peershare-content-2\0" + doc["type"].encode() + b"\n")
+    for line in sorted(lines):
+        h.update(line)
+    return h.hexdigest(), size
+
+
+# ---------------------------------------------------------------- validation (as signed_catalog.cpp checks)
 def problems(titles):
     out, seen = [], set()
     for i, t in enumerate(titles):
@@ -120,6 +142,34 @@ def problems(titles):
         seen.add((t["title"], t["content"]))
     if len(titles) > 20000:
         out.append("more than 20000 titles")
+    return out
+
+
+def doc_problems(titles):
+    """Pieces documents: each must parse and hash to its file name; an entry without one is a PS5
+    package (ps5pkg), which needs none. Documents no entry uses are reported."""
+    out, used = [], {t.get("content") for t in titles}
+    sizes = {}
+    for t in titles:
+        sizes.setdefault(t.get("content"), set()).add(t.get("size"))
+    for f in sorted(PIECES.glob("*.json")) if PIECES.exists() else []:
+        where = f"pieces/{f.name}"
+        try:
+            doc = json.loads(f.read_text())
+        except ValueError:
+            out.append(f"{where}: not JSON")
+            continue
+        issues = parse_pieces_doc(doc)
+        if issues:
+            out.extend(f"{where}: {i}" for i in issues)
+            continue
+        content, size = content_from_doc(doc)
+        if content != f.stem:
+            out.append(f"{where}: its content is {content}, not its file name")
+        elif f.stem not in used:
+            out.append(f"{where}: no catalog entry uses it")
+        elif sizes[f.stem] != {size}:
+            out.append(f"{where}: files add up to {size} bytes, not the entry's size")
     return out
 
 
@@ -162,18 +212,60 @@ def catalog(host):
         return []
 
 
-def manifest(host, title):
-    url = f"http://{host}:{PORT}/api/peer/catalog/manifest?title={title}&all=1"
+class FingerprintError(Exception):
+    pass
+
+
+def fingerprint(host, title, retries=0):
+    """{title, size, content, scheme} of the console's copy of a title, once worked out (a PS5 package
+    takes seconds; anything else is read once, which can take minutes). Errors are retried."""
+    url = f"http://{host}:{PORT}/api/peer/catalog/fingerprint?title={title}"
+    failures = 0
     while True:
         try:
             status, body = get_json(url, timeout=30)
-        except urllib.error.HTTPError as e:
-            die(f"{host}: {json.loads(e.read() or b'{}').get('error', e)}")
+        except (urllib.error.HTTPError, OSError, ValueError) as e:
+            if isinstance(e, urllib.error.HTTPError):
+                text = e.read() or b"{}"
+                try:
+                    reason = json.loads(text).get("error", e)
+                except ValueError:
+                    reason = text.decode(errors="replace")
+                if e.code == 404 and not text.strip():
+                    reason = "the console runs an older PeerShare"
+            else:
+                reason = e
+            failures += 1
+            if failures > retries:
+                raise FingerprintError(f"{host}: {title}: {reason}")
+            print(f"\n  {host}: {title}: {reason}; retrying", file=sys.stderr)
+            time.sleep(10)
+            continue
         if status == 200:
             return body
         total = body.get("total") or 1
-        print(f"\r  {host} hashing {title}: {100 * body.get('hashed', 0) // total}%", end="", flush=True, file=sys.stderr)
+        print(f"\r  {host} reading {title}: {100 * body.get('hashed', 0) // total}%", end="", flush=True, file=sys.stderr)
         time.sleep(2)
+
+
+def record(host, title, fp):
+    """Checks a fingerprint and, for the pieces scheme, saves its document to catalog/pieces."""
+    if fp.get("title") != title or not re.fullmatch(r"[0-9a-f]{64}", str(fp.get("content"))):
+        raise FingerprintError(f"{host}: {title}: unexpected answer {fp}")
+    if fp.get("scheme") == "ps5pkg":
+        return
+    if fp.get("scheme") != "pieces":
+        raise FingerprintError(f"{host}: {title}: unknown scheme {fp.get('scheme')}")
+    with urllib.request.urlopen(f"http://{host}:{PORT}/api/peer/catalog/pieces?title={title}", timeout=60) as r:
+        raw = r.read()
+    doc = json.loads(raw)
+    issues = parse_pieces_doc(doc)
+    if issues:
+        raise FingerprintError(f"{host}: {title}: bad pieces document: {'; '.join(issues)}")
+    if content_from_doc(doc) != (fp["content"], fp["size"]):
+        raise FingerprintError(f"{host}: {title}: the pieces document does not match the fingerprint")
+    PIECES.mkdir(parents=True, exist_ok=True)
+    (PIECES / f"{fp['content']}.json").write_bytes(raw if raw.endswith(b"\n") else raw + b"\n")
 
 
 # ---------------------------------------------------------------- commands
@@ -197,19 +289,22 @@ def cmd_propose(args):
     if len(sources) > 1:
         print(f"{title} is on {len(sources)} consoles; using {sources[0][0]} (pass --host to pick another)")
     host, item = sources[0]
-    m = manifest(host, title)
-    print()
-    found = [c for c in title_contents(m["entries"]) if c["title"] == title]
-    if len(found) != 1:
-        die("The manifest does not hold exactly one copy of the title")
-    c = found[0]
+    try:
+        c = fingerprint(host, title)
+        print(file=sys.stderr)
+        record(host, title, c)
+    except (FingerprintError, OSError, ValueError) as e:
+        die(str(e))
     entry = {"title": title, "version": item.get("version", ""), "size": c["size"], "content": c["content"],
              "name": args.name or item.get("name", "")}
     print(json.dumps(entry, indent=2, ensure_ascii=False))
     titles = [t for t in load_titles() if not (t["title"] == title and t["content"] == c["content"])]
     titles.append(entry)
     save_titles(titles)
-    print(f"Added to {TITLES.relative_to(REPO)}. Commit it on a branch and open a pull request;")
+    where = TITLES.relative_to(REPO)
+    if c["scheme"] == "pieces":
+        where = f"{where} and {(PIECES / (c['content'] + '.json')).relative_to(REPO)}"
+    print(f"Added to {where}. Commit it on a branch and open a pull request;")
     print("once it is merged, consoles pick it up within minutes.")
 
 
@@ -217,26 +312,46 @@ def cmd_export(args):
     hosts = [args.host] if args.host else lan_consoles()
     if not hosts:
         die("No PeerShare console found on this network")
-    entries, seen = [], set()
+    out = Path(args.output) if args.output else None
+    exclude = {t.upper() for t in args.exclude}
+    entries, seen, failed = [], set(), []
+    # Resumes: titles already in the output file are kept and not hashed again.
+    if out and out.exists():
+        entries = json.loads(out.read_text(encoding="utf-8"))
+        seen = {(t["title"], t["size"]) for t in entries}
+
+    def write():
+        if out:
+            entries.sort(key=lambda t: (t["title"], t["version"]))
+            save_json(out, entries)
+
     for h in hosts:
-        for item in catalog(h):
+        items = catalog(h)
+        print(f"{h}: {len(items)} title(s)", file=sys.stderr)
+        for item in items:
             title = item["title"]
-            if (title, item["size"]) in seen:
+            if (title, item["size"]) in seen or title in exclude:
                 continue
-            m = manifest(h, title)
-            print(file=sys.stderr)
-            for c in title_contents(m["entries"]):
-                if c["title"] == title:
-                    entries.append({"title": title, "version": item.get("version", ""), "size": c["size"],
-                                    "content": c["content"], "name": item.get("name", "")})
-                    seen.add((title, item["size"]))
-    entries.sort(key=lambda t: (t["title"], t["version"]))
-    text = json.dumps(entries, indent=2, ensure_ascii=False) + "\n"
-    if args.output:
-        Path(args.output).write_text(text, encoding="utf-8")
-        print(f"{len(entries)} title(s) written to {args.output}", file=sys.stderr)
+            try:
+                c = fingerprint(h, title, retries=3)
+                print(file=sys.stderr)
+                record(h, title, c)
+            except (FingerprintError, OSError, ValueError) as e:
+                print(f"\n  skipped: {e}", file=sys.stderr)
+                failed.append(title)
+                continue
+            entries.append({"title": title, "version": item.get("version", ""), "size": c["size"],
+                            "content": c["content"], "name": item.get("name", "")})
+            seen.add((title, item["size"]))
+            write()
+    if out:
+        write()
+        print(f"{len(entries)} title(s) in {out}", file=sys.stderr)
     else:
-        sys.stdout.write(text)
+        entries.sort(key=lambda t: (t["title"], t["version"]))
+        sys.stdout.write(json.dumps(entries, indent=2, ensure_ascii=False) + "\n")
+    if failed:
+        die(f"Not exported: {', '.join(failed)} (run again to retry)")
 
 
 def cmd_revoke(args):
@@ -246,6 +361,11 @@ def cmd_revoke(args):
     if len(keep) == len(titles):
         die("Nothing matched")
     save_titles(keep)
+    used = {t["content"] for t in keep}
+    for t in titles:
+        doc = PIECES / f"{t['content']}.json"
+        if t["content"] not in used and doc.exists():
+            doc.unlink()
     print(f"Removed {len(titles) - len(keep)} entr(ies). Commit and open a pull request.")
 
 
@@ -258,7 +378,7 @@ def cmd_list(_):
 
 
 def cmd_check(_):
-    issues = problems(load_titles())
+    issues = problems(load_titles()) + doc_problems(load_titles())
     if issues:
         die("\n".join(issues))
     print(f"{len(load_titles())} title(s), all valid")
@@ -296,7 +416,8 @@ def main():
     sub.add_parser("titles").set_defaults(fn=cmd_titles)
     s = sub.add_parser("propose"); s.add_argument("title"); s.add_argument("--host"); s.add_argument("--name")
     s.set_defaults(fn=cmd_propose)
-    s = sub.add_parser("export"); s.add_argument("--host"); s.add_argument("-o", "--output"); s.set_defaults(fn=cmd_export)
+    s = sub.add_parser("export"); s.add_argument("--host"); s.add_argument("-o", "--output")
+    s.add_argument("--exclude", nargs="+", default=[], metavar="ID"); s.set_defaults(fn=cmd_export)
     s = sub.add_parser("revoke"); s.add_argument("title"); s.add_argument("--content"); s.set_defaults(fn=cmd_revoke)
     sub.add_parser("list").set_defaults(fn=cmd_list)
     sub.add_parser("check").set_defaults(fn=cmd_check)

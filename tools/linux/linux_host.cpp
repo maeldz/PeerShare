@@ -256,7 +256,7 @@ int main() {
     const char *tracker_url = std::getenv("PEERSHARE_TRACKER_URL");
     tracker_enabled = tracker && std::string(tracker) == "1";
     if (tracker_url && *tracker_url) PeerSetTrackerUrl(tracker_url);
-    // Where the signed catalog is published, as CATALOG_URL in the console build.
+    // The catalog folder (signed lists and piece lists), as CATALOG_URL in the console build.
     if (const char *catalog = std::getenv("PEERSHARE_CATALOG_URL")) PeerSetCatalogUrl(catalog);
     std::thread([public_host] {
         for (;;) {

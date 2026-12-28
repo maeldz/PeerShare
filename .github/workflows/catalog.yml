@@ -5,9 +5,9 @@ name: catalog
 on:
   push:
     branches: [main]
-    paths: [catalog/titles.json, tools/catalog/**, .github/workflows/catalog.yml]
+    paths: [catalog/titles.json, catalog/pieces/**, tools/catalog/**, .github/workflows/catalog.yml]
   pull_request:
-    paths: [catalog/titles.json, tools/catalog/**, .github/workflows/catalog.yml]
+    paths: [catalog/titles.json, catalog/pieces/**, tools/catalog/**, .github/workflows/catalog.yml]
   workflow_dispatch:
 
 permissions:

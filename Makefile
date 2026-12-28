@@ -29,11 +29,11 @@ OBJ     := $(OBJ_CPP) $(OBJ_C) $(OBJ_MONO)
 TRACKER_URL ?= http://44.222.239.48:7173
 # The catalog: catalog/titles.json in the repository, signed by the "catalog" GitHub Actions workflow
 # whenever it changes on main. CATALOG_KEY is that workflow's public key (its private key is the
-# repository secret CATALOG_SIGNING_KEY); consoles accept only lists it signed. CATALOG_URL is where
-# the signed list is fetched from (<url><key>.json). Without CATALOG_KEY nothing is shared.
+# repository secret CATALOG_SIGNING_KEY); consoles accept only lists it signed. CATALOG_URL is the catalog
+# folder: the signed list is <url>signed/<key>.json, piece lists <url>pieces/<content>.json. Without CATALOG_KEY nothing is shared.
 # Changing either needs a rebuild of peer_transfer.o (make clean).
 CATALOG_KEY ?= efca90498810f64f525652984c7a1421075bc1d6c90c9de65c6a422113e34102
-CATALOG_URL ?= https://raw.githubusercontent.com/maeldz/PeerShare/main/catalog/signed/
+CATALOG_URL ?= https://raw.githubusercontent.com/maeldz/PeerShare/main/catalog/
 
 CXXFLAGS_PS5 := -std=c++20 -O2 -Wall -Wframe-larger-than=16384 -I$(INC_DIR) \
                 -I$(PS5_PAYLOAD_SDK)/target/include \
