@@ -209,8 +209,8 @@ def cmd_titles(_):
         die("No PeerShare console found on this network")
     for h in hosts:
         for t in catalog(h):
-            mark = "no catálogo" if (t["title"], t["size"]) in listed else "-"
-            print(f"{h:15} {t['title']}  v{t.get('version') or '?':10} {t['size']:>14,}  {mark:11} {t.get('name', '')}")
+            mark = "in catalog" if (t["title"], t["size"]) in listed else "-"
+            print(f"{h:15} {t['title']}  v{t.get('version') or '?':10} {t['size']:>14,}  {mark:10} {t.get('name', '')}")
 
 
 def cmd_propose(args):

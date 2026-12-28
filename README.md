@@ -1,143 +1,156 @@
 # PeerShare
 
-Transferência direta de arquivos e pastas entre dois PS5 na mesma rede local. Extraído do ProsperoMgr (aba "Entre dispositivos"), como projeto separado, com ELF próprio.
+Direct transfer of games and homebrew between PS5 consoles, on the local network or over the internet through a tracker. It started as the "Between devices" tab of ProsperoMgr and is now a separate project with its own ELF and a native fullscreen app.
 
-Use apenas para copiar entre consoles seus conteúdos que você tem direito de copiar.
+Only copy content between consoles that you have the right to copy.
 
 ## Build
 
 ```sh
-export PS5_PAYLOAD_SDK=/caminho/para/ps5-payload-sdk LLVM_CONFIG=/caminho/para/llvm-config
+export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk LLVM_CONFIG=/path/to/llvm-config
 make
 ```
 
-Saída: `build/PeerShare.elf`.
+Output: `build/PeerShare.elf`.
 
-- `MODERATOR_KEYS`: chaves públicas dos moderadores em quem o console confia (veja [catalog/README.md](catalog/README.md)). `make MODERATOR_KEYS=` gera uma build sem moderação, só com a allowlist.
-- `CATALOG_URL`: de onde vêm as listas assinadas (padrão: `catalog/signed/` deste repositório no GitHub).
-- `TRACKER_URL`: tracker para peers em outras redes.
+- `MODERATOR_KEYS`: public keys of the moderators the console trusts (see [catalog/README.md](catalog/README.md)). `make MODERATOR_KEYS=` builds without moderation, with the allowlist only.
+- `CATALOG_URL`: where the signed lists come from (default: `catalog/signed/` in this repository on GitHub).
+- `TRACKER_URL`: tracker for peers on other networks.
 
-As imagens da tela inicial do app (`app/sce_sys/pic0.dds`, `pic1.dds`) são geradas: `python3 app/art/make_home_art.py` (precisa de `rsvg-convert`, numpy e Pillow).
+Changing `MODERATOR_KEYS` or `CATALOG_URL` needs a rebuild of `peer_transfer.o` (`make clean`).
 
-## Uso
+The app's home screen images (`app/sce_sys/pic0.dds`, `pic1.dds`) are generated: `python3 app/art/make_home_art.py` (needs `rsvg-convert`, numpy and Pillow).
 
-1. Envie o ELF ao elfldr (porta 9021), como o ProsperoMgr. Ele substitui a instância em execução.
-2. Abra `http://<ip-do-ps5>:7173/` no navegador de um computador da mesma rede.
-3. No PS5 que tem os arquivos: digite o caminho da pasta ou do arquivo e clique em **Compartilhar**. Anote o código.
-4. No PS5 que recebe: informe o endereço do outro PS5, a porta (7173), o código e a pasta de destino. A pasta de destino precisa existir.
+## Usage
 
-## Ícone na tela inicial
+1. Send the ELF to elfldr (port 9021), as with ProsperoMgr. It replaces the running instance.
+2. Open `http://<ps5-ip>:7173/` in a browser on a computer on the same network.
+3. On the PS5 that has the files: type the path of the folder or file and click **Share**. Note the code.
+4. On the receiving PS5: enter the other PS5's address, the port (7173), the code and the destination folder. The destination folder must exist.
 
-Na primeira execução, o PeerShare grava `/data/homebrew/PeerShare.exfat` se o app `PSHR00001` não estiver instalado. O ShadowMount+ monta essa imagem e adiciona o ícone PeerShare, que abre `http://127.0.0.1:7173/` no navegador. É um app de atalho (`applicationCategoryType` 65536, `deeplinkUri`), como o ícone do ProsperoMgr, por isso o `eboot.bin` é só um marcador.
+The native app (below) does all of this with the controller and without codes, through the catalog.
 
-Fontes em `tools/tile/`: `sce_sys/param.json`, `sce_sys/icon0.png`, `make-tile.sh` (Linux, root, gera a imagem) e `gen_tile_image.py` (embute a imagem em `source/backend/src/bundled_tile_image.cpp`).
+## Home screen tile
 
-## App nativo (PPSA99173)
+On first run, PeerShare writes `/data/homebrew/PeerShare.exfat` if the `PSHR00001` app is not installed. ShadowMount+ mounts that image and adds the PeerShare tile, which opens `http://127.0.0.1:7173/` in the browser. It is a shortcut app (`applicationCategoryType` 65536, `deeplinkUri`), like ProsperoMgr's tile, so its `eboot.bin` is only a placeholder.
 
-`app/` é a interface do PeerShare como app de tela cheia, navegado pelo controle. Foi feito com o [PS5 React](https://github.com/JVK3R/ps5-react), o framework do Jobee'sLair, e por isso é GPL-3.0-or-later, com o termo de atribuição "PS5 React - created by half144 and PS5 React contributors". A fonte Exo 2 é OFL (`app/notices/`).
+Sources in `tools/tile/`: `sce_sys/param.json`, `sce_sys/icon0.png`, `make-tile.sh` (Linux, root, builds the image) and `gen_tile_image.py` (embeds the image in `source/backend/src/bundled_tile_image.cpp`).
 
-- Abas:
-  - **Explorar**: grade de capas, busca por nome ou ID e ficha do título com o botão Baixar.
-  - **Downloads**: o download atual com velocidade e tempo restante, pausar, continuar e cancelar (dois toques, apaga o parcial), a fila e o histórico.
-  - **Neste PS5**: o que este console compartilha.
-- Quem baixa é o payload, não o app. Fechar o app ou abrir um jogo não interrompe nada, e a fila (`/data/PeerShare/queue.json`) continua sozinha, inclusive depois que o payload reinicia.
-- Ao abrir, o app procura o serviço em `127.0.0.1:7173`. Se não estiver rodando, manda o `payload/PeerShare.elf` que vem junto para o elfldr (porta 9021).
-- As capas são o `icon0.png` de cada título, servido por `GET /api/peer/catalog/icon?title=` do console de origem. A rota usa `/user/appmeta/<ID>/` ou lê de dentro da imagem ou pasta.
-- Build: `make` (payload), `cp build/PeerShare.elf app/payload/`, `python3 app/art/make_home_art.py`, depois em `deps/ps5-react`: `python3 tools/cli.py build --app-dir <PeerShare>/app`. O resultado em `dist/PPSA99173` vira uma imagem exFAT em `/data/homebrew`.
-- O ícone antigo que abria o navegador (PSHR00001) só é instalado por builds com `-DPEERSHARE_WEB_TILE`.
+The old tile is only installed by builds with `-DPEERSHARE_WEB_TILE`.
 
-## Atualizar
+## Native app (PPSA99173)
 
-Um PeerShare novo pede ao que já está rodando para encerrar (`POST /api/peer/quit` em 127.0.0.1) antes de abrir a porta. Versões anteriores a esta não têm essa rota: para trocar uma delas, reinicie o PS5 antes de enviar o ELF.
+`app/` is the PeerShare interface as a fullscreen app driven by the controller. It is built with [PS5 React](https://github.com/JVK3R/ps5-react), the framework behind Jobee'sLair, and is therefore GPL-3.0-or-later, with the attribution term "PS5 React — created by half144 and PS5 React contributors". The Exo 2 font is OFL (`app/notices/`).
 
-## Catálogo na rede
+- Tabs:
+  - **Explore**: cover grid, search by name or ID, and a title sheet with the version picker and the Download button. Titles this console already has are listed but marked as installed.
+  - **Downloads**: the current download with speed, time left and its sources, pause, resume and cancel (press twice; deletes the partial files), the queue and the history.
+  - **This PS5**: what this console shares.
+- The payload downloads, not the app. Closing the app or starting a game interrupts nothing, and the queue (`/data/PeerShare/queue.json`) carries on by itself, even after the payload restarts.
+- On start, the app looks for the service on `127.0.0.1:7173`. If it is not running, it sends the bundled `payload/PeerShare.elf` to elfldr (port 9021).
+- Covers are each title's `icon0.png`, served by `GET /api/peer/catalog/icon?title=` on the source console. The route uses `/user/appmeta/<ID>/` or reads it from inside the image or folder.
+- Build: `make` (payload), `cp build/PeerShare.elf app/payload/`, `python3 app/art/make_home_art.py`, then in `deps/ps5-react`: `python3 tools/cli.py build --app-dir <PeerShare>/app`. The result in `dist/PPSA99173` becomes an exFAT image in `/data/homebrew`.
+- ShadowMount+ copies `icon0`, `pic0` and `pic1` to `/user/appmeta/PPSA99173/` only when it first registers the app. To change the art, delete the app on the PS5 and copy the new image again.
 
-Cada PS5 com PeerShare serve automaticamente os títulos aprovados no [catálogo moderado](catalog/README.md) (e, se existir, na própria allowlist). Os outros PS5 da mesma rede veem esses títulos na interface e escolhem o que baixar. Não precisa código.
+## Updating
 
-- Quem identifica os títulos é o ShadowMount+ (API em `127.0.0.1:10101`, `POST /api/v1/games`). Assim entra qualquer formato que ele reconhece: imagens `.exfat`, `.ffpkg`, `.ffpfs` e `.ffpfsc`, pastas com `sce_sys/param.json` e pacotes instalados (`/user/app/<ID>/app.pkg`). Se o ShadowMount+ não responder, o PeerShare procura sozinho em `/data/homebrew` por imagens `.exfat`, pacotes `.pkg` e pastas de título.
-- Descoberta: o PeerShare testa a porta 7173 em todos os endereços da sub-rede local (no máximo o /24). Também dá pra informar endereços na interface.
-- A lista mostrada esconde os títulos que este console já tem (conhecidos pelo ShadowMount+, em `/data/homebrew` ou instalados em `/user/app`) e os títulos fora da allowlist deste console.
-- Ao baixar, o remetente calcula o SHA-256 de cada arquivo na primeira vez. Os hashes ficam em `/data/PeerShare/hash-cache.tsv`, então uma imagem grande só é lida inteira uma vez. O receptor verifica cada arquivo antes de usá-lo.
-- Destino: imagens e pastas vão para `/data/homebrew`, onde o ShadowMount+ monta e instala sozinho. Pacotes vão para `/data/PeerShare/packages/<ID>.pkg` e o PeerShare pede ao ShadowMount+ para instalar (`POST /api/v1/packages/install`).
-- Nada é sobrescrito: se o destino já existir, o download é recusado antes de começar.
+A new PeerShare asks the running one to exit (`POST /api/peer/quit` on 127.0.0.1) before opening the port. Versions older than that route cannot be replaced this way: restart the PS5 before sending the ELF.
 
-### Peers em outras redes (tracker)
+## Catalog
 
-Fora da LAN, a descoberta usa um tracker. A URL vem embutida na build: `make TRACKER_URL=http://host:7173`; o padrão atual é o servidor de teste. `make TRACKER_URL=` gera uma build só LAN.
+Every PS5 running PeerShare automatically serves the titles approved in the [moderated catalog](catalog/README.md) (and, if present, on its own allowlist). Other consoles see those titles in the app and pick what to download. No code needed.
 
-- Ao procurar, o PS5 faz `GET <tracker>/api/tracker/peers` e testa esses hosts como os da LAN. Só endereços IPv4 unicast públicos ou de LAN são aceitos, no máximo 16.
-- O PS5 não se anuncia: atrás de CGNAT ninguém de fora conseguiria baixar dele.
-- O tracker e um peer de internet rodam na versão Linux (`tools/linux/build.sh`, que gera `build/peershare-linux`). É o mesmo motor, as mesmas rotas e a mesma página do PS5.
-  - `PEERSHARE_TRACKER=1` liga o tracker.
-  - `PEERSHARE_PUBLIC_HOST` lista a própria máquina.
-  - `PEERSHARE_TRACKER_URL` anuncia o peer a um tracker em outro lugar a cada 2 min.
-  - O tracker grava o IP de origem do anúncio, não um IP informado, e cada entrada expira em 10 min.
-  - Estado e títulos ficam em `/data/PeerShare` e `/data/homebrew`, como no console.
+- ShadowMount+ identifies the titles (API on `127.0.0.1:10101`, `POST /api/v1/games`), so any format it knows is included: `.exfat`, `.ffpkg`, `.ffpfs` and `.ffpfsc` images, folders with `sce_sys/param.json`, and installed packages (`/user/app/<ID>/app.pkg`). If ShadowMount+ does not answer, PeerShare scans `/data/homebrew` itself for `.exfat` images, `.pkg` packages and title folders.
+- Each title shows its version and size. Different versions or sizes of the same ID are separate choices in the version picker.
+- Discovery: PeerShare probes port 7173 on every address of the local subnet (at most the /24), then asks the tracker for peers on other networks. Addresses can also be entered in the web page.
+- Titles this console already has (known to ShadowMount+, in `/data/homebrew` or installed in `/user/app`) are listed, marked as installed, and cannot be downloaded again.
+- Several consoles serving exactly the same files share the download: chunks come from all of them, and a source that fails is dropped.
+- The sender computes each file's SHA-256 the first time. Hashes are kept in `/data/PeerShare/hash-cache.tsv`, so a large image is read in full only once. The receiver verifies every file before using it.
+- Destination: images and folders go to `/data/homebrew`, where ShadowMount+ mounts and installs them. Packages go to `/data/PeerShare/packages/<ID>.pkg` and PeerShare asks ShadowMount+ to install them (`POST /api/v1/packages/install`).
+- Nothing is overwritten: if the destination exists, the download is refused before it starts.
 
-## Catálogo moderado
+### Moderated catalog
 
-Com `MODERATOR_KEYS` na build (o padrão), só aparecem, são servidos e são aceitos títulos aprovados por um moderador: mesmo ID, tamanho e arquivos. O receptor compara os arquivos com a aprovação antes de gravar qualquer coisa. As listas assinadas vêm deste repositório (`CATALOG_URL`), ficam salvas em `/data/PeerShare/catalogs/` e são atualizadas a cada busca e a cada 10 minutos. Como propor, aprovar e moderar: [catalog/README.md](catalog/README.md).
+With `MODERATOR_KEYS` in the build (the default), only titles a moderator approved are listed, served and accepted: same ID, same size and exactly the same files. The receiver compares the files with the approval before writing anything, so a fake game under an approved ID is refused. The signed lists come from this repository (`CATALOG_URL`), are kept in `/data/PeerShare/catalogs/`, and are refreshed on every search and every 10 minutes. How to propose, approve and moderate: [catalog/README.md](catalog/README.md).
 
-## Lista de títulos (allowlist)
+### Peers on other networks (tracker)
 
-Com moderação, `/data/PeerShare/allowlist.txt` é opcional: se existir, restringe ainda mais o catálogo deste console. Sem moderação (`make MODERATOR_KEYS=`), só são servidos e recebidos títulos cujo ID está nela. Para baixar de outro PS5, o título precisa estar na lista dos dois consoles.
+Outside the LAN, discovery uses a tracker. Its URL is built in: `make TRACKER_URL=http://host:7173`; the current default is the test server. `make TRACKER_URL=` makes a LAN-only build.
 
-Formato: um title ID por linha (4 letras e 5 números, como o ShadowMount+ exige), opcionalmente seguido de espaço e um rótulo. Linhas que começam com `#` são comentários. Letras minúsculas são aceitas.
+- When searching, the PS5 calls `GET <tracker>/api/tracker/peers` and probes those hosts like LAN ones. Only unicast public or LAN IPv4 addresses are accepted, at most 16.
+- The PS5 does not announce itself: behind CGNAT nobody outside could download from it.
+- The tracker and internet peers run the Linux build (`tools/linux/build.sh`, which produces `build/peershare-linux`): the same engine, routes and page as on the PS5.
+  - `PEERSHARE_TRACKER=1` turns on the tracker.
+  - `PEERSHARE_PUBLIC_HOST` lists the machine itself.
+  - `PEERSHARE_TRACKER_URL` announces the peer to a tracker elsewhere every 2 minutes.
+  - `PEERSHARE_MODERATOR_KEYS` and `PEERSHARE_CATALOG_URL` match `MODERATOR_KEYS` and `CATALOG_URL`.
+  - The tracker records the announcement's source IP, never a reported one, and each entry expires after 10 minutes.
+  - State and titles live in `/data/PeerShare` and `/data/homebrew`, as on the console.
+
+## Title allowlist
+
+With moderation, `/data/PeerShare/allowlist.txt` is optional: if present, it narrows this console's catalog further. Without moderation (`make MODERATOR_KEYS=`), only titles whose ID is in it are served and received, and a title must be on both consoles' lists.
+
+Format: one title ID per line (4 letters and 5 digits, as ShadowMount+ requires), optionally followed by a space and a label. Lines starting with `#` are comments. Lowercase letters are accepted.
 
 ```text
-# meus homebrews
+# my homebrew
 PPSA99471  Jobee'sLair
 PPSA00003  PeerShare Fake 3
 ```
 
-Regras:
+Rules:
 
-- Remetente: envia só títulos listados. Um título é uma imagem, um pacote ou uma pasta com `sce_sys/param.json` (ou `param.sfo`); a pasta vai inteira. Arquivos soltos que não são título e títulos fora da lista são pulados e contados em `skipped`. Se nada estiver na lista, o compartilhamento falha.
-- Receptor: recusa a transferência inteira se o manifesto trouxer título fora da sua lista, ou arquivo que não pertence a nenhum título. Nada é criado em disco.
-- Prova do ID: o receptor confere se o arquivo recebido diz ser o título que o manifesto anuncia. Para `.exfat` lê o `param.json` de dentro da imagem, para `.pkg` o content ID do cabeçalho, para pastas o `param.json`/`param.sfo`. Imagens UFS/PFS (`.ffpkg`, `.ffpfs`, `.ffpfsc`) só podem ser lidas montadas: quem confere o ID delas é o ShadowMount+, ao montar.
-- O ID é declarado pelo próprio arquivo. A allowlist sozinha não impede que alguém rotule outro conteúdo com um ID listado; é isso que o catálogo moderado resolve.
-- Sem moderação, lista vazia ou linha inválida: compartilhar e receber são recusados com mensagem de erro.
-- A lista é lida a cada operação. Não é preciso reiniciar o app.
+- Sender: sends only permitted titles. A title is an image, a package, or a folder with `sce_sys/param.json` (or `param.sfo`); a folder goes whole. Loose files that are not titles, and titles not permitted, are skipped and counted in `skipped`. If nothing is permitted, sharing fails.
+- Receiver: refuses the whole transfer if the manifest carries a title that is not permitted, or a file that belongs to no title. Nothing is created on disk.
+- ID proof: the receiver checks that each received file identifies as the title the manifest announces. For `.exfat` it reads the `param.json` inside the image, for `.pkg` the header's content ID, for folders `param.json`/`param.sfo`. UFS/PFS images (`.ffpkg`, `.ffpfs`, `.ffpfsc`) can only be read mounted: ShadowMount+ checks their ID when it mounts them.
+- The ID is declared by the file itself. The allowlist alone cannot stop someone from labelling other content with a listed ID; the moderated catalog does.
+- Without moderation, an empty list or an invalid line refuses sharing and receiving with an error message.
+- The list is read on every operation. No restart needed.
 
 ## API
 
-| Método | Rota | Uso |
+| Method | Route | Use |
 | --- | --- | --- |
-| GET | `/api/peer/status` | Estado do compartilhamento e da recepção |
-| POST | `/api/peer/share` | `{"path": "..."}` inicia o compartilhamento |
-| POST | `/api/peer/share/stop` | Para o compartilhamento |
-| POST | `/api/peer/receive` | `{"host", "port", "code", "folder"}` inicia a recepção |
-| POST | `/api/peer/control` | `{"action": "pause"}` ou `{"action": "resume"}` |
-| GET | `/api/peer/manifest?code=` | Usada pelo receptor |
-| GET | `/api/peer/chunk?code=&index=&offset=` | Usada pelo receptor |
-| POST | `/api/peer/quit` | Encerra este PeerShare (usada pela versão nova ao subir) |
-| GET | `/api/peer/catalog` | Títulos que este console serve (sem código). `?all=1` vindo da LAN também lista os não aprovados, para propor |
-| GET | `/api/peer/catalog/manifest?title=` | 202 enquanto calcula os hashes, depois o manifesto (`&all=1` da LAN: também de não aprovados) |
-| GET | `/api/peer/catalog/chunk?title=&index=&offset=` | Usada pelo receptor |
-| POST | `/api/peer/discover` | `{"hosts": [...]}` procura outros PS5 e lista o que dá para baixar |
-| POST | `/api/peer/download` | `{"host", "port", "title"}` baixa e instala um título |
+| GET | `/api/peer/status` | Share, download, queue, history and moderation state |
+| POST | `/api/peer/share` | `{"path": "..."}` starts sharing |
+| POST | `/api/peer/share/stop` | Stops sharing |
+| POST | `/api/peer/receive` | `{"host", "port", "code", "folder"}` starts receiving |
+| POST | `/api/peer/control` | `{"action": "pause"}`, `"resume"` or `"cancel"` |
+| GET | `/api/peer/manifest?code=` | Used by the receiver |
+| GET | `/api/peer/chunk?code=&index=&offset=` | Used by the receiver |
+| POST | `/api/peer/quit` | Stops this PeerShare (called by a new version on start) |
+| GET | `/api/peer/catalog` | Titles this console serves (no code). `?all=1` from the LAN also lists unapproved ones, to propose them |
+| GET | `/api/peer/catalog/manifest?title=` | 202 while hashing, then the manifest (`&all=1` from the LAN: unapproved titles too) |
+| GET | `/api/peer/catalog/chunk?title=&index=&offset=` | Used by the receiver |
+| GET | `/api/peer/catalog/icon?title=` | The title's `icon0.png` |
+| POST | `/api/peer/discover` | `{"hosts": [...]}` finds other consoles and lists what can be downloaded |
+| POST | `/api/peer/download` | `{"host", "port", "title", "hosts"}` downloads and installs a title (`hosts`: extra sources) |
+| POST | `/api/peer/queue/remove` | `{"title"}` removes a title from the queue |
+| POST | `/api/peer/history/clear` | Clears the download history |
 
-## Limites
+## Limits
 
-- Experimental. A transferência não é criptografada: use apenas em rede local confiável.
-- Só IPv4 na rede local. Não atravessa NAT nem CGNAT.
-- Um compartilhamento manual e uma recepção por vez. O catálogo atende vários títulos ao mesmo tempo.
-- O catálogo é aberto para qualquer aparelho da rede local, sem código.
-- Patches e DLCs de pacotes instalados não acompanham o `app.pkg`.
-- No envio manual, caminhos são digitados. Não há seletor de arquivos.
-- Não há upload pelo navegador nem fila de jobs.
+- Experimental. Transfers are not encrypted; integrity comes from SHA-256 and the signed catalog.
+- IPv4 only. Consoles behind CGNAT can download from internet peers but cannot be reached from outside.
+- One manual share and one download at a time; more downloads wait in the queue. The catalog serves many titles at once.
+- The catalog is open to any device on the local network, without a code.
+- Patches and DLC of installed packages do not travel with `app.pkg`.
+- Manual sharing takes typed paths; there is no file picker.
 
-## Estrutura
+## Layout
 
-- `source/backend/src/peer_transfer.cpp`, `peer_routes.cpp`: motor de transferência e rotas.
-- `source/backend/src/path_guard.cpp`: regras de caminho extraídas do ProsperoMgr (caminhos do kernel recusados, verificação de espaço livre).
-- `source/backend/src/file_jobs_stubs.cpp`: ganchos de upload e leitura que o servidor HTTP chama. Sempre reportam ocioso e recusam uploads, porque o PeerShare não registra rotas de upload.
-- `source/backend/src/ui_page.cpp`: página única embutida no ELF.
-- `source/backend/src/moderation.cpp`: verificação das listas assinadas (Ed25519, Monocypher em `source/third_party/`).
-- `catalog/`: o catálogo moderado. `tools/moderator/peershare_mod.py`: propor, assinar e publicar.
-- `tools/peer/peer.py`: cliente de linha de comando para Mac (compartilhar e receber).
-- `tests/`: testes do motor nativo e do protocolo. `test_peer_transfer.sh` usa `/tmp` (mktemp).
+- `source/backend/src/peer_transfer.cpp`, `peer_routes.cpp`: transfer engine and routes.
+- `source/backend/src/moderation.cpp`: verification of the signed lists (Ed25519, Monocypher in `source/third_party/`).
+- `source/backend/src/path_guard.cpp`: path rules taken from ProsperoMgr (kernel paths refused, free space check).
+- `source/backend/src/file_jobs_stubs.cpp`: upload and read hooks the HTTP server calls. They always report idle and refuse uploads, because PeerShare registers no upload routes.
+- `source/backend/src/ui_page.cpp`: single page embedded in the ELF.
+- `app/`: the native app.
+- `catalog/`: the moderated catalog. `tools/moderator/peershare_mod.py`: propose, sign and publish.
+- `tools/linux/`: Linux build (tracker and internet peers).
+- `tools/peer/peer.py`: command-line client for macOS (share and receive).
+- `tests/`: native engine and protocol tests. `test_peer_transfer.sh` uses `/tmp` (mktemp) and needs Python's `cryptography`.
 
-## Licença
+## License
 
-GPL-3.0-or-later ([LICENSE](LICENSE)). Créditos e licenças de terceiros em [NOTICE](NOTICE).
+GPL-3.0-or-later ([LICENSE](LICENSE)). Third-party credits and licenses in [NOTICE](NOTICE).

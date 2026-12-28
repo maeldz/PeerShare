@@ -1,37 +1,37 @@
-# Catálogo moderado
+# Moderated catalog
 
-Só aparecem e só são aceitos nos consoles os títulos que um moderador aprovou: mesmo ID, mesmo tamanho e exatamente os mesmos arquivos (SHA-256 de cada um). Um jogo falso com o mesmo ID de um aprovado é recusado antes de qualquer byte ser gravado.
+Consoles only list and accept titles a moderator approved: same ID, same size and exactly the same files (each file's SHA-256). A fake game with the ID of an approved one is refused before a single byte is written.
 
-- `titles.json`: a lista proposta e aceita. Muda por pull request.
-- `signed/<chave pública>.json`: a cópia da lista assinada por um moderador (Ed25519). **É isto que os consoles leem**, direto deste repositório, e só aceitam se a assinatura bater com uma das chaves embutidas no payload (`MODERATOR_KEYS` no `Makefile`).
+- `titles.json`: the proposed and accepted list. Changed by pull request.
+- `signed/<public key>.json`: a moderator's signed copy of the list (Ed25519). **This is what consoles read**, straight from this repository, and they accept it only if the signature matches one of the keys built into the payload (`MODERATOR_KEYS` in the `Makefile`).
 
-Editar `titles.json` não muda nada nos consoles até um moderador assinar. O HTTPS do PS5 não confere certificados, então a assinatura é o que garante que a lista veio de um moderador, seja lá quem a entregou.
+Editing `titles.json` changes nothing on consoles until a moderator signs it. The PS5's HTTPS does not check certificates, so the signature is what proves a list came from a moderator, whoever delivered it.
 
-## Propor um título
+## Proposing a title
 
-Precisa de um PS5 com o PeerShare na mesma rede e do Python 3.
+You need a PS5 running PeerShare on the same network, and Python 3.
 
 ```sh
-python3 tools/moderator/peershare_mod.py titles            # o que os consoles da rede oferecem
-python3 tools/moderator/peershare_mod.py propose PPSA01234 # calcula a impressão digital e adiciona em titles.json
-git checkout -b propor-PPSA01234 && git commit -am "catalog: propose PPSA01234" && gh pr create
+python3 tools/moderator/peershare_mod.py titles            # what the consoles on the network offer
+python3 tools/moderator/peershare_mod.py propose PPSA01234 # computes the fingerprint and adds it to titles.json
+git checkout -b propose-PPSA01234 && git commit -am "catalog: propose PPSA01234" && gh pr create
 ```
 
-O console calcula o SHA-256 de cada arquivo na primeira vez; títulos grandes levam alguns minutos.
+The console computes each file's SHA-256 the first time; large titles take a few minutes.
 
-## Moderar
+## Moderating
 
-1. Confira o jogo antes de aceitar o PR: que ele roda, que é o que diz ser e que a impressão digital (`content`) bate com a sua cópia (`propose` na sua máquina gera a mesma).
-2. Depois do merge: `python3 tools/moderator/peershare_mod.py publish --push`. Assina `titles.json` como está no commit e grava `signed/<sua chave>.json`.
-3. Os consoles pegam a lista nova na próxima busca ou em até 10 minutos.
+1. Check the game before accepting the pull request: that it runs, that it is what it claims to be, and that its fingerprint (`content`) matches your own copy (`propose` on your machine produces the same value).
+2. After merging: `python3 tools/moderator/peershare_mod.py publish --push`. It signs `titles.json` as committed and writes `signed/<your key>.json`.
+3. Consoles pick up the new list on their next search or within 10 minutes.
 
-Para tirar um título: `revoke PPSA01234`, commit e `publish --push`. A lista mais nova de cada moderador substitui a anterior, e uma lista antiga reenviada é recusada.
+To remove a title: `revoke PPSA01234`, commit, then `publish --push`. Each moderator's newest list replaces the previous one, and an old list sent again is refused.
 
-### Virar moderador
+### Becoming a moderator
 
 ```sh
 pip install cryptography
-python3 tools/moderator/peershare_mod.py keygen SEU-APELIDO
+python3 tools/moderator/peershare_mod.py keygen YOUR-NICKNAME
 ```
 
-A chave privada fica em `~/.config/peershare-moderator/` (modo 0600) e nunca vai para o repositório. Abra um PR adicionando a chave pública impressa em `MODERATOR_KEYS` no `Makefile`. Consoles passam a confiar nela a partir do build seguinte. Hoje basta a assinatura de um moderador para um título valer.
+The private key stays in `~/.config/peershare-moderator/` (mode 0600) and never goes into the repository. Open a pull request adding the printed public key to `MODERATOR_KEYS` in the `Makefile`. Consoles trust it from the next build on. Today one moderator's signature is enough for a title to count.
