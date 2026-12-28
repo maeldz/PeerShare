@@ -1409,7 +1409,16 @@ std::string PeerDiscover(const std::vector<std::string> &extra_hosts) {
         }
         peers.push_back(JsonWriter().Str("host",host).Int("port",kPeerPort).Raw("titles",JsonWriter::Array(titles)).Done());
     }
-    return JsonWriter().Raw("peers",JsonWriter::Array(peers)).Int("scanned",hosts.size()).Int("hidden_unlisted",hidden_unlisted).Done();
+    // Every title the signed catalog lists, served right now or not, so Explore can show all of them.
+    std::vector<std::string> listed; std::set<std::string> seen;
+    for(const auto &a:approvals) {
+        if(!ValidTitleId(a.title)||a.size==0||a.size>kMaxSize) continue;
+        auto version=CleanVersion(a.version);
+        if(!seen.insert(a.title+"|"+version+"|"+std::to_string(a.size)).second) continue;
+        listed.push_back(JsonWriter().Str("title",a.title).Str("name",a.name.substr(0,255)).Int("size",a.size).Str("version",version)
+            .Bool("installed",installed.count(a.title)).Str("installed_version",installed.count(a.title)?installed_version[a.title]:"").Done());
+    }
+    return JsonWriter().Raw("peers",JsonWriter::Array(peers)).Raw("catalog",JsonWriter::Array(listed)).Int("scanned",hosts.size()).Int("hidden_unlisted",hidden_unlisted).Done();
 }
 PeerReply PeerCatalogFingerprint(const std::string &title,const std::string &client) {
     try {

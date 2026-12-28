@@ -1,4 +1,5 @@
-// Explore: every title the consoles PeerShare found are serving, as a grid of covers with search.
+// Explore: every title the signed catalog lists, with the consoles PeerShare found serving each one,
+// as a grid of covers with search.
 // Cross on a cover opens its sheet with the download button.
 import {useCallback, useMemo, useState} from 'react';
 import {AnimatePresence, FocusScope, Keyboard, Path, ScrollView, Svg, Text, View, VirtualList, motion, useFocus} from '@ps5-react/core';
@@ -58,7 +59,7 @@ function Card({item, state, onPress}) {
     <View onPress={onPress} focusKey={`card:${item.title}`}
       style={{width: CARD + 16, height: CARD_H}}
       className="p-2 gap-3 rounded-2xl border-2 border-transparent focused:border-accent-hi focused:bg-surface-2">
-      <Cover uri={iconUrl(item.host, item.title)} size={CARD} title={item.title} />
+      <Cover uri={item.host ? iconUrl(item.host, item.title) : null} size={CARD} title={item.title} />
       <FocusText numberOfLines={2} className="font-exo text-sm text-muted">{item.name || item.title}</FocusText>
       <View className="flex-row justify-between items-center">
         <Text className="font-exo text-xs text-subtle">{bytes(item.size)}</Text>
@@ -122,7 +123,7 @@ function Versions({item, chosen, setChosen}) {
 function Sheet({item, status, close, onDownloaded}) {
   const {t} = useI18n();
   const [message, setMessage] = useState(null);
-  const [chosen, setChosen] = useState(item.variants[0]);
+  const [chosen, setChosen] = useState(item.variants.find(v => v.seeds) || item.variants[0]);
   const state = variantState(item, chosen, status);
   const download = async () => {
     setMessage({text: t('explore.sending')});
@@ -139,12 +140,12 @@ function Sheet({item, status, close, onDownloaded}) {
     <View className="absolute inset-0 bg-canvas/90 items-center justify-center z-50">
       <FocusScope autoFocus trap onBack={() => { close(); return true; }}>
         <View style={{width: 1240}} className="flex-row gap-12 p-12 rounded-3xl border-2 border-line bg-surface">
-          <Cover uri={iconUrl(item.host, item.title)} size={420} title={item.title} />
+          <Cover uri={item.host ? iconUrl(item.host, item.title) : null} size={420} title={item.title} />
           <View className="flex-1 gap-6">
             <Text style={font.title} numberOfLines={3}>{item.name || item.title}</Text>
             <View className="flex-row gap-3">
               <Chip label={item.title} tone="accent" />
-              <Chip label={kindLabel(chosen.kind, chosen.format)} />
+              {chosen.kind || chosen.format ? <Chip label={kindLabel(chosen.kind, chosen.format)} /> : null}
               <Chip label={bytes(chosen.size)} />
             </View>
             <Swarm item={chosen} />
@@ -156,6 +157,8 @@ function Sheet({item, status, close, onDownloaded}) {
                 ? <Button label={t('explore.installedAs', {version: versionLabel(item.installed_version)})} disabled />
                 : state
                 ? <Button label={t('explore.already', {state: t(STATE_KEYS[state])})} disabled />
+                : !chosen.seeds
+                ? <Button label={t('explore.nobodySharing')} disabled />
                 : <Button label={t('explore.download')} tone="primary" focusKey="sheet:download" onPress={download} />}
               <Button label={t('common.back')} onPress={close} />
             </View>
@@ -175,28 +178,40 @@ export function ExplorePage({found, searching, refresh, status, setStatus}) {
 
   const items = useMemo(() => {
     // One card per title ID, one variant per version and size: only consoles serving exactly the same
-    // variant are seeds of one download. The card shows the newest variant.
+    // variant are seeds of one download. Every title the signed catalog lists has a card, served right
+    // now or not. The card shows the newest variant someone serves, else the newest one.
     const byId = new Map();
+    const itemFor = t => {
+      let item = byId.get(t.title);
+      if (!item) {
+        item = {title: t.title, name: t.name, installed: !!t.installed, installed_version: t.installed_version || '', variants: []};
+        byId.set(t.title, item);
+      }
+      return item;
+    };
+    const variantFor = (item, t) => {
+      const key = `${t.version || ''}|${t.size}`;
+      let v = item.variants.find(x => x.key === key);
+      if (!v) {
+        v = {key, version: t.version || '', size: t.size, kind: t.kind, format: t.format, host: null, port: null, hosts: [], seeds: 0, peers: 0};
+        item.variants.push(v);
+      }
+      return v;
+    };
+    for (const t of found?.catalog || []) variantFor(itemFor(t), t);
     for (const peer of found?.peers || [])
       for (const t of peer.titles || []) {
-        let item = byId.get(t.title);
-        if (!item) {
-          item = {title: t.title, name: t.name, installed: !!t.installed, installed_version: t.installed_version || '', variants: []};
-          byId.set(t.title, item);
-        }
-        const key = `${t.version || ''}|${t.size}`;
-        let v = item.variants.find(x => x.key === key);
-        if (!v) {
-          v = {key, version: t.version || '', size: t.size, kind: t.kind, format: t.format, host: peer.host, port: peer.port, hosts: [], seeds: 0, peers: 0};
-          item.variants.push(v);
-        }
+        const v = variantFor(itemFor(t), t);
+        if (!v.host) Object.assign(v, {host: peer.host, port: peer.port, kind: t.kind, format: t.format});
         if (!v.hosts.includes(peer.host)) { v.hosts.push(peer.host); v.seeds++; }
         v.peers = Math.max(v.peers, t.peers || 0);
       }
     const all = [...byId.values()].map(item => {
       item.variants.sort(newer);
-      return {...item, ...item.variants[0], title: item.title};
-    });
+      const best = item.variants.find(v => v.seeds) || item.variants[0];
+      // With nobody serving it, this PS5's own copy gives the cover.
+      return {...item, ...best, host: best.host || (item.installed ? '127.0.0.1' : null), title: item.title};
+    }).sort((a, b) => (b.seeds > 0) - (a.seeds > 0) || fold(a.name).localeCompare(fold(b.name)));
     const q = fold(query.trim());
     return q ? all.filter(t => fold(t.name).includes(q) || fold(t.title).includes(q)) : all;
   }, [found, query]);

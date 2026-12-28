@@ -374,6 +374,8 @@ int main(int argc,char **argv) {
     assert(SignedCatalogApprovals().size()==1);
     hide_games=1; assert(JsonValue::Parse(PeerDiscover({"127.0.0.1"}),&found));
     { auto t=found.Get("peers").items()[0].Get("titles").items(); assert(t.size()==1&&t[0].GetString("name")=="Approved Name"&&t[0].GetString("version")=="01.020.000"); }
+    // Discovery also lists the whole catalog, served or not, for Explore.
+    { auto c=found.Get("catalog").items(); assert(c.size()==1&&c[0].GetString("title")=="PPSA00013"&&c[0].GetString("name")=="Approved Name"&&c[0].GetString("version")=="01.020.000"&&c[0].Get("installed").IsBool()&&!c[0].GetBool("installed")); }
     hide_games=1; assert(PeerDownload("127.0.0.1",7173,"PPSA00013",&error)); got=wait("receive","done");
     assert(read_file(root/"lib/PPSA00013.exfat")==image);
     // Anti-rollback: an older list from the same key is refused; a newer one replaces it and

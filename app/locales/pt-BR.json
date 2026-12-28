@@ -55,7 +55,8 @@
     "available": "{count, plural, one {# título disponível} other {# títulos disponíveis}}",
     "noMatch": "Nada encontrado para essa busca",
     "none": "Nenhum título disponível",
-    "noneHint": "Nenhum console com PeerShare está oferecendo títulos agora."
+    "noneHint": "Nenhum título no catálogo ainda.",
+    "nobodySharing": "Ninguém compartilhando agora"
   },
   "downloads": {
     "connecting": "Conectando",

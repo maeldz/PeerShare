@@ -290,7 +290,7 @@ def cmd_propose(args):
         print(f"{title} is on {len(sources)} consoles; using {sources[0][0]} (pass --host to pick another)")
     host, item = sources[0]
     try:
-        c = fingerprint(host, title)
+        c = fingerprint(host, title, retries=3)
         print(file=sys.stderr)
         record(host, title, c)
     except (FingerprintError, OSError, ValueError) as e:
