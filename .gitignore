@@ -1,0 +1,10 @@
+build/
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+# Build outputs: rebuilt from this repository (see README)
+app/payload/*.elf
+app/sce_sys/*.dds
+tools/fake-homebrew/*.elf
+tools/tile/*.exfat

@@ -1,0 +1,15 @@
+{
+  "$schema": "../../deps/ps5-react/app.schema.json",
+  "titleId": "PPSA99173",
+  "contentId": "IV9999-PPSA99173_00-PEERSHAREAPP0001",
+  "name": "PeerShare",
+  "version": "01.000.000",
+  "render": {"width": 1920, "height": 1080},
+  "surface": {"width": 1920, "height": 1080},
+  "refreshRate": 60,
+  "timeoutSeconds": 0,
+  "filesystemAccess": "console",
+  "networking": true,
+  "userAgent": "PeerShare/1.0 (PS5)",
+  "resources": ["payload/PeerShare.elf"]
+}

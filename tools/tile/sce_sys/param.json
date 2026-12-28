@@ -1,0 +1,73 @@
+{
+  "addcont": {
+    "serviceIdForSharing": [
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   ",
+      "                   "
+    ]
+  },
+  "applicationCategoryType": 65536,
+  "applicationDrmType": "free",
+  "attribute": 1,
+  "attribute2": 0,
+  "attribute3": 4,
+  "contentBadgeType": 2,
+  "contentId": "IV9999-PSHR00001_00-PEERSHARE0000001",
+  "contentVersion": "00.001.000",
+  "deeplinkUri": "http://127.0.0.1:7173/",
+  "displayLocation": 188,
+  "downloadDataSize": 0,
+  "localizedParameters": {
+    "de-DE": {
+      "titleName": "PeerShare"
+    },
+    "defaultLanguage": "en-US",
+    "en-US": {
+      "titleName": "PeerShare"
+    },
+    "es-ES": {
+      "titleName": "PeerShare"
+    },
+    "fr-FR": {
+      "titleName": "PeerShare"
+    },
+    "it-IT": {
+      "titleName": "PeerShare"
+    },
+    "ja-JP": {
+      "titleName": "PeerShare"
+    },
+    "ko-KR": {
+      "titleName": "PeerShare"
+    },
+    "pt-BR": {
+      "titleName": "PeerShare"
+    },
+    "ru-RU": {
+      "titleName": "PeerShare"
+    },
+    "zh-Hans": {
+      "titleName": "PeerShare"
+    }
+  },
+  "masterVersion": "00.00",
+  "originContentVersion": "00.001.000",
+  "pubtoolInfo": "creation_date=2026-08-21,c_date=20260821,c_time=0,sdk_ver=1000051,st_type=digital50,img0_l0_size=0,img0_l1_size=0,img0_pc_size=18000000",
+  "pubtoolVer": "0x05500000",
+  "pubtools": {
+    "creationDate": "2026-08-26 01:17:40",
+    "toolVersion": "1.21"
+  },
+  "requiredSystemSoftwareVersion": "0x0000000000000000",
+  "sdkVersion": "0x0000000000000000",
+  "titleId": "PSHR00001",
+  "userDefinedParam1": 1,
+  "userDefinedParam2": 0,
+  "userDefinedParam3": 0,
+  "userDefinedParam4": 0,
+  "versionFileUri": "                                                                                                                                                                                                                                                               "
+}

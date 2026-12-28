@@ -1,0 +1,20 @@
+PeerShare
+Copyright (C) 2026 PeerShare contributors
+Licensed under the GNU General Public License, version 3 or (at your option) any later version (LICENSE).
+
+Third-party material, each under its own license:
+
+- PS5 React (the framework the app in app/ is built with), GPL-3.0-or-later with an
+  attribution-preservation term (GPLv3 section 7(b)):
+    PS5 React — created by half144 and PS5 React contributors.
+    https://github.com/half144/ps5-react
+  Built from https://github.com/JVK3R/ps5-react. app/patches/ps5-react-network-without-elevation.patch
+  modifies PS5 React and is under its license.
+
+- Monocypher 4.0.2 (source/third_party/monocypher/), BSD-2-Clause or CC0-1.0, at your option.
+  https://monocypher.org — see source/third_party/monocypher/LICENCE.md
+
+- BC7 encoder in app/art/make_home_art.py, adapted from Jobee'sLair
+  (packaging/brand/make_home_art.py), GPL-3.0, Copyright (C) 2026 JVK3R.
+
+- Exo 2 font (app/assets/Exo2.ttf), SIL Open Font License 1.1 — see app/notices/.
