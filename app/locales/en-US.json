@@ -2,7 +2,6 @@
   "app": {
     "tagline": "SHARING BETWEEN CONSOLES",
     "online": "{count, plural, one {# console online} other {# consoles online}}",
-    "service": "service running · {build}",
     "hintTabs": "D-pad: switch tab    X: enter",
     "hintContent": "D-pad: move    X: select    O: back to tabs    PS: exit (downloads continue)"
   },

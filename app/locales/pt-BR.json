@@ -2,7 +2,6 @@
   "app": {
     "tagline": "COMPARTILHAMENTO ENTRE CONSOLES",
     "online": "{count, plural, one {# console online} other {# consoles online}}",
-    "service": "serviço ativo · {build}",
     "hintTabs": "Direcional: trocar aba    X: entrar",
     "hintContent": "Direcional: mover    X: escolher    O: voltar às abas    PS: sair (os downloads continuam)"
   },

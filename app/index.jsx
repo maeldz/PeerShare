@@ -130,7 +130,7 @@ function App() {
                   <Text className="font-exo text-sm text-good">{t('app.online', {count: found.peers?.length || 0})}</Text>
                 </View>
               ) : null}
-              <Text style={font.small}>{status?.build ? t('app.service', {build: status.build}) : ''}</Text>
+              <Text style={font.small}>{status?.build || ''}</Text>
             </View>
             <LanguagePicker />
           </View>
