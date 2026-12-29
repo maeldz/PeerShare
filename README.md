@@ -14,6 +14,16 @@ Only copy content between consoles that you have the right to copy.
 | **Downloads** | **This PS5** |
 | <img src="docs/screenshots/downloads.png" alt="Downloads: the current download, the queue and the history"> | <img src="docs/screenshots/library.png" alt="This PS5: the titles this console shares with others"> |
 
+## Install
+
+Needs a PS5 with kstuff and ShadowMount+.
+
+1. Download `PeerShareApp.exfat` from the [latest release](https://github.com/maeldz/PeerShare/releases/latest).
+2. Copy it to `/data/homebrew/` on the console. ShadowMount+ mounts it and adds the PeerShare tile to the home screen.
+3. Open PeerShare. If the payload is not running, the app starts the copy it carries.
+
+`PeerShare.elf` in the release is the payload alone, to send to elfldr (port 9021) without the app.
+
 ## Build
 
 ```sh
