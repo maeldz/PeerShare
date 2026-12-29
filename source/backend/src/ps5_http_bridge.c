@@ -444,7 +444,7 @@ static int http_open(http_ctx_t *ctx, const char *url, const char *header_name, 
         set_result(result, PROSPEROMGR_HTTP_ERR_INIT, 0, ctx->http_ctx);
         return -1;
     }
-    if ((ctx->tmpl = sceHttpCreateTemplate(ctx->http_ctx, "ProsperoMgr/1.0", 2, 1)) < 0) {
+    if ((ctx->tmpl = sceHttpCreateTemplate(ctx->http_ctx, "PeerShare/1.0", 2, 1)) < 0) {
         set_result(result, PROSPEROMGR_HTTP_ERR_INIT, 0, ctx->tmpl);
         return -1;
     }
@@ -775,7 +775,7 @@ static int session_build(ps5_session_t *s, struct prosperomgr_http_result *resul
         http_ctx_close(ctx);
         return -1;
     }
-    if ((ctx->tmpl = sceHttpCreateTemplate(ctx->http_ctx, "ProsperoMgr/1.0", 2, 1)) < 0) {
+    if ((ctx->tmpl = sceHttpCreateTemplate(ctx->http_ctx, "PeerShare/1.0", 2, 1)) < 0) {
         set_result(result, PROSPEROMGR_HTTP_ERR_INIT, 0, ctx->tmpl);
         http_ctx_close(ctx);
         return -1;

@@ -93,7 +93,7 @@ A catalog entry's `content` pins the exact bytes of a title in one of two ways:
 
 ### Tracker
 
-Discovery uses a tracker. Its URL is built in: `make TRACKER_URL=http://host:7173`; the current default is the test server.
+Discovery uses a tracker. Its URL is built in: `make TRACKER_URL=http://host`; the default is `http://peershare.belias.com.br`. It is plain HTTP because the console's TLS stack does not accept that domain's certificate chain (ISRG Root X2); the list only names peers, and every chunk is still checked against the signed catalog.
 
 - When searching, the PS5 calls `GET <tracker>/api/tracker/peers` and probes those hosts. Only unicast IPv4 addresses are accepted, at most 16.
 - The PS5 does not announce itself: behind CGNAT nobody outside could download from it.
@@ -103,6 +103,7 @@ Discovery uses a tracker. Its URL is built in: `make TRACKER_URL=http://host:717
   - `PEERSHARE_TRACKER_URL` announces the peer to a tracker elsewhere every 2 minutes.
   - `PEERSHARE_CATALOG_KEY` and `PEERSHARE_CATALOG_URL` match `CATALOG_KEY` and `CATALOG_URL`.
   - The tracker records the announcement's source IP, never a reported one, and each entry expires after 10 minutes.
+  - Behind a reverse proxy on the same machine: `PEERSHARE_BIND=127.0.0.1` listens on that machine only, and `PEERSHARE_PROXY=1` takes the announcer's address from the proxy's `X-Real-IP` header (trusted only on local connections). The proxy should publish only `GET /api/tracker/peers` and `POST /api/tracker/announce`.
   - State and titles live in `/data/PeerShare` and `/data/homebrew`, as on the console.
 
 ## What is shared

@@ -25,8 +25,8 @@ OBJ_MONO := $(BUILD_DIR)/obj/monocypher.o $(BUILD_DIR)/obj/monocypher-ed25519.o
 OBJ     := $(OBJ_CPP) $(OBJ_C) $(OBJ_MONO)
 
 # Internet rendezvous baked into the build, so consoles on other networks find each other without
-# anyone typing an address. make TRACKER_URL= builds a LAN-only PeerShare.
-TRACKER_URL ?= http://44.222.239.48:7173
+# anyone typing an address. make TRACKER_URL= builds a PeerShare without a tracker.
+TRACKER_URL ?= http://peershare.belias.com.br
 # The catalog: catalog/titles.json in the repository, signed by the "catalog" GitHub Actions workflow
 # whenever it changes on main. CATALOG_KEY is that workflow's public key (its private key is the
 # repository secret CATALOG_SIGNING_KEY); consoles accept only lists it signed. CATALOG_URL is the catalog

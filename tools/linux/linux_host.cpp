@@ -123,6 +123,8 @@ using Clock = std::chrono::steady_clock;
 std::mutex tracker_mu;
 std::map<std::string, Clock::time_point> tracker_peers;
 bool tracker_enabled = false;
+bool behind_proxy = false;  // PEERSHARE_PROXY=1: a local reverse proxy passes the client's address in X-Real-IP
+std::string bind_address;   // PEERSHARE_BIND: listen on this IPv4 address only (default: every address)
 constexpr auto kTrackerTtl = std::chrono::minutes(10);
 void TrackerAdd(const std::string &host) {
     std::lock_guard<std::mutex> lock(tracker_mu);
@@ -144,6 +146,15 @@ std::string ClientIpv4(MHD_Connection *conn) {
     char text[INET_ADDRSTRLEN] = {};
     inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in *>(info->client_addr)->sin_addr, text, sizeof text);
     return text;
+}
+// The announcing peer's address. Behind a local reverse proxy (PEERSHARE_PROXY=1), the proxy's
+// X-Real-IP; it is trusted only on connections from this machine.
+std::string AnnouncerIpv4(MHD_Connection *conn) {
+    auto ip = ClientIpv4(conn);
+    if (!behind_proxy || ip != "127.0.0.1") return ip;
+    const char *real = MHD_lookup_connection_value(conn, MHD_HEADER_KIND, "X-Real-IP");
+    in_addr addr{};
+    return real && inet_pton(AF_INET, real, &addr) == 1 ? real : "";
 }
 } // namespace
 
@@ -191,7 +202,7 @@ MHD_Result HttpServer::OnRequest(void *cls, MHD_Connection *conn, const char *ur
     HttpResponse resp;
     std::string path = req.url.substr(0, req.url.find('?'));
     if (tracker_enabled && req.method == "POST" && path == "/api/tracker/announce") {
-        auto ip = ClientIpv4(conn);
+        auto ip = AnnouncerIpv4(conn);
         if (ip.empty()) resp = HttpResponse::Error("IPv4 only");
         else { TrackerAdd(ip); resp = HttpResponse::Json(JsonWriter().Str("host", ip).Done()); }
     } else if (tracker_enabled && req.method == "GET" && path == "/api/tracker/peers") {
@@ -209,8 +220,14 @@ void HttpServer::OnCompleted(void *, MHD_Connection *, void **con_cls, MHD_Reque
     *con_cls = nullptr;
 }
 bool HttpServer::Start() {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port_);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (!bind_address.empty() && inet_pton(AF_INET, bind_address.c_str(), &addr.sin_addr) != 1) return false;
     daemon_ = MHD_start_daemon(MHD_USE_THREAD_PER_CONNECTION | MHD_USE_INTERNAL_POLLING_THREAD | MHD_USE_ERROR_LOG,
                                port_, nullptr, nullptr, &HttpServer::OnRequest, this,
+                               MHD_OPTION_SOCK_ADDR, reinterpret_cast<sockaddr *>(&addr),
                                MHD_OPTION_NOTIFY_COMPLETED, &HttpServer::OnCompleted, this,
                                MHD_OPTION_CONNECTION_TIMEOUT, 120u, MHD_OPTION_END);
     return daemon_ != nullptr;
@@ -226,6 +243,8 @@ void HttpServer::Stop() {
 // (default /data/homebrew) is the shared and receiving library, as on the console.
 // PEERSHARE_TRACKER=1 also runs the tracker; PEERSHARE_PUBLIC_HOST is then this machine's public IPv4,
 // listed as a peer. PEERSHARE_TRACKER_URL announces this peer to a tracker elsewhere every 2 minutes.
+// PEERSHARE_BIND=127.0.0.1 listens on this machine only, for a tracker published by a reverse proxy;
+// PEERSHARE_PROXY=1 then records the announcer's address from the proxy's X-Real-IP header.
 int main() {
     using namespace prospero;
     signal(SIGPIPE, SIG_IGN);
@@ -238,6 +257,8 @@ int main() {
     // The catalog's signing key, as baked into the console build (CATALOG_KEY).
     if (const char *keys = std::getenv("PEERSHARE_CATALOG_KEY")) SignedCatalogSetKeys(SignedCatalogParseKeys(keys));
     PeerInit(cfg.root_dir, library && *library ? library : "/data/homebrew");
+    if (const char *bind = std::getenv("PEERSHARE_BIND")) bind_address = bind;
+    if (const char *proxy = std::getenv("PEERSHARE_PROXY")) behind_proxy = std::string(proxy) == "1";
     HttpServer server(Config::kHttpPort);
     RegisterPeerRoutes(&server, cfg); // calls PeerInit(cfg.root_dir) again with the default library
     PeerInit(cfg.root_dir, library && *library ? library : "/data/homebrew");

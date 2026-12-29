@@ -40,7 +40,7 @@ std::string Timestamp() {
 // same stream every payload writes to. <118> is the kernel.info syslog priority prefix.
 void KlogSend(const std::string &line) {
     std::string trimmed = line.size() > 400 ? line.substr(0, 400) + "…" : line;
-    std::string msg = "<118>[ProsperoMgr] " + trimmed + "\n";
+    std::string msg = "<118>[PeerShare] " + trimmed + "\n";
     syscall(0x259, 7, msg.c_str(), 0);
 }
 
